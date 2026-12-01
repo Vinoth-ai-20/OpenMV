@@ -1,0 +1,12 @@
+[package]
+name = "structure-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Molecular structure parsers and writers for XYZ, PDB, and MDL MOL/SDF"
+
+[dependencies]
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+molecular-geometry = { path = "../molecular-geometry" }
+thiserror = { workspace = true }

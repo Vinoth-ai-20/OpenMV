@@ -1,0 +1,19 @@
+[package]
+name = "image-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offscreen high-DPI wgpu molecular PNG exporter with transparent background support"
+
+[dependencies]
+molecular-renderer = { path = "../molecular-renderer" }
+molecular-visualization = { path = "../molecular-visualization" }
+png = { workspace = true }
+pollster = { workspace = true }
+thiserror = { workspace = true }
+wgpu = { workspace = true }
+
+[dev-dependencies]
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+molecular-geometry = { path = "../molecular-geometry" }

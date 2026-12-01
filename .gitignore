@@ -1,0 +1,8 @@
+/target/
+GaussView_6.0.16_win64.exe
+*.exe
+*.pdb
+*.chk
+*.rwf
+.DS_Store
+Thumbs.db

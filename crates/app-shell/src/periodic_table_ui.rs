@@ -1,0 +1,494 @@
+//! Compact interactive 18-column Periodic Table (`H..Lr` + `X` Dummy + `Bq` Ghost)
+//! with dynamic GaussView-style coordination & hybridization geometry selector.
+
+use egui::{Color32, RichText, Ui};
+use molecule_core::Element;
+use molecule_builder::{FragmentCategory, FragmentTemplate};
+use molecule_model::BondOrder;
+
+use crate::help_system::{HelpTopic, HelpUiState, with_tip};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodicSelection {
+    DummyX,
+    GhostBq,
+    Element(u8),
+}
+
+impl Default for PeriodicSelection {
+    fn default() -> Self {
+        Self::Element(6)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoordinationKind {
+    BareAtom,
+    Monovalent,
+    LinearSp,
+    Cumulene,
+    TrigonalSp2,
+    Aromatic,
+    TetrahedralSp3,
+    TrigonalBipyramidal,
+    Octahedral,
+}
+
+impl CoordinationKind {
+    #[must_use]
+    pub fn short_label(self, sym: &str) -> String {
+        match self {
+            Self::BareAtom => format!("{sym}\nAtom"),
+            Self::Monovalent => format!("-{sym}"),
+            Self::LinearSp => {
+                if sym == "C" {
+                    "-C≡".to_string()
+                } else {
+                    "Linear\n(sp)".to_string()
+                }
+            }
+            Self::Cumulene => "=C=".to_string(),
+            Self::TrigonalSp2 => {
+                if sym == "C" {
+                    "=C<".to_string()
+                } else {
+                    "Trigonal\n(sp2)".to_string()
+                }
+            }
+            Self::Aromatic => "-C::".to_string(),
+            Self::TetrahedralSp3 => {
+                if sym == "C" {
+                    "Tetrahedral\n(-C<)".to_string()
+                } else {
+                    "Tetrahedral\n(sp3)".to_string()
+                }
+            }
+            Self::TrigonalBipyramidal => "Trig. Bipyr.\n(sp3d)".to_string(),
+            Self::Octahedral => "Octahedral\n(sp3d2)".to_string(),
+        }
+    }
+
+    #[must_use]
+    pub fn description(self, name: &str) -> String {
+        match self {
+            Self::BareAtom => format!("{name} Bare Atom"),
+            Self::Monovalent => format!("{name} Monovalent"),
+            Self::LinearSp => format!("{name} Linear (sp)"),
+            Self::Cumulene => format!("{name} Cumulene (=C=)"),
+            Self::TrigonalSp2 => format!("{name} Trigonal Planar (sp2)"),
+            Self::Aromatic => format!("{name} Aromatic (-C::)"),
+            Self::TetrahedralSp3 => format!("{name} Tetrahedral (sp3)"),
+            Self::TrigonalBipyramidal => format!("{name} Trigonal Bipyramidal"),
+            Self::Octahedral => format!("{name} Octahedral"),
+        }
+    }
+}
+
+#[must_use]
+pub fn available_coordinations(sel: PeriodicSelection) -> Vec<CoordinationKind> {
+    match sel {
+        PeriodicSelection::DummyX | PeriodicSelection::GhostBq => vec![CoordinationKind::BareAtom],
+        PeriodicSelection::Element(6) => vec![
+            CoordinationKind::BareAtom,
+            CoordinationKind::LinearSp,
+            CoordinationKind::Cumulene,
+            CoordinationKind::TrigonalSp2,
+            CoordinationKind::Aromatic,
+            CoordinationKind::TetrahedralSp3,
+        ],
+        PeriodicSelection::Element(1 | 9 | 17 | 35 | 53 | 85) => {
+            vec![CoordinationKind::BareAtom, CoordinationKind::Monovalent]
+        }
+        PeriodicSelection::Element(2 | 10 | 18 | 36 | 54 | 86) => {
+            vec![CoordinationKind::BareAtom]
+        }
+        PeriodicSelection::Element(_) => vec![
+            CoordinationKind::BareAtom,
+            CoordinationKind::LinearSp,
+            CoordinationKind::TrigonalSp2,
+            CoordinationKind::TetrahedralSp3,
+            CoordinationKind::TrigonalBipyramidal,
+            CoordinationKind::Octahedral,
+        ],
+    }
+}
+
+#[must_use]
+pub fn default_coord_for(sel: PeriodicSelection) -> CoordinationKind {
+    match sel {
+        PeriodicSelection::Element(6) => CoordinationKind::TetrahedralSp3,
+        PeriodicSelection::Element(7 | 15 | 8 | 16) => CoordinationKind::TetrahedralSp3,
+        PeriodicSelection::Element(1 | 9 | 17 | 35 | 53 | 85) => CoordinationKind::BareAtom,
+        PeriodicSelection::Element(21..=30 | 39..=48 | 71..=80) => CoordinationKind::Octahedral,
+        _ => CoordinationKind::BareAtom,
+    }
+}
+
+#[must_use]
+pub fn build_element_geometry_template(
+    sel: PeriodicSelection,
+    coord: CoordinationKind,
+) -> FragmentTemplate {
+    match sel {
+        PeriodicSelection::DummyX => FragmentTemplate {
+            id: "el_dummy",
+            name: "Dummy Atom (X)".to_string(),
+            category: FragmentCategory::ElementHybrid,
+            atoms: vec![(Element::DUMMY, [0.0, 0.0, 0.0])],
+            bonds: vec![],
+            attach_atom: 0,
+            attach_direction: [1.0, 0.0, 0.0],
+        },
+        PeriodicSelection::GhostBq => FragmentTemplate {
+            id: "el_ghost",
+            name: "Ghost Atom (Bq)".to_string(),
+            category: FragmentCategory::ElementHybrid,
+            atoms: vec![(Element::DUMMY, [0.0, 0.0, 0.0])],
+            bonds: vec![],
+            attach_atom: 0,
+            attach_direction: [1.0, 0.0, 0.0],
+        },
+        PeriodicSelection::Element(z) => {
+            let el = Element::from_atomic_number(z).unwrap_or(Element::C);
+            let r = (el.covalent_radius() + Element::H.covalent_radius()).clamp(0.95, 2.25);
+            let name = coord.description(el.name());
+            let mut atoms = vec![(el, [0.0, 0.0, 0.0])];
+            let mut bonds = Vec::new();
+
+            let dirs: &[(f64, f64, f64, BondOrder)] = match coord {
+                CoordinationKind::BareAtom => &[],
+                CoordinationKind::Monovalent => &[(1.0, 0.0, 0.0, BondOrder::Single)],
+                CoordinationKind::LinearSp => &[
+                    (1.0, 0.0, 0.0, BondOrder::Triple),
+                    (-1.0, 0.0, 0.0, BondOrder::Single),
+                ],
+                CoordinationKind::Cumulene => &[
+                    (1.0, 0.0, 0.0, BondOrder::Double),
+                    (-1.0, 0.0, 0.0, BondOrder::Double),
+                ],
+                CoordinationKind::TrigonalSp2 => &[
+                    (1.0, 0.0, 0.0, BondOrder::Double),
+                    (-0.5, 0.866025, 0.0, BondOrder::Single),
+                    (-0.5, -0.866025, 0.0, BondOrder::Single),
+                ],
+                CoordinationKind::Aromatic => &[
+                    (1.0, 0.0, 0.0, BondOrder::Aromatic),
+                    (-0.5, 0.866025, 0.0, BondOrder::Aromatic),
+                    (-0.5, -0.866025, 0.0, BondOrder::Single),
+                ],
+                CoordinationKind::TetrahedralSp3 => &[
+                    (0.0, 0.0, 1.0, BondOrder::Single),
+                    (0.942809, 0.0, -0.333333, BondOrder::Single),
+                    (-0.471405, 0.816497, -0.333333, BondOrder::Single),
+                    (-0.471405, -0.816497, -0.333333, BondOrder::Single),
+                ],
+                CoordinationKind::TrigonalBipyramidal => &[
+                    (0.0, 0.0, 1.0, BondOrder::Single),
+                    (0.0, 0.0, -1.0, BondOrder::Single),
+                    (1.0, 0.0, 0.0, BondOrder::Single),
+                    (-0.5, 0.866025, 0.0, BondOrder::Single),
+                    (-0.5, -0.866025, 0.0, BondOrder::Single),
+                ],
+                CoordinationKind::Octahedral => &[
+                    (1.0, 0.0, 0.0, BondOrder::Single),
+                    (-1.0, 0.0, 0.0, BondOrder::Single),
+                    (0.0, 1.0, 0.0, BondOrder::Single),
+                    (0.0, -1.0, 0.0, BondOrder::Single),
+                    (0.0, 0.0, 1.0, BondOrder::Single),
+                    (0.0, 0.0, -1.0, BondOrder::Single),
+                ],
+            };
+
+            let ligand_el = if matches!(coord, CoordinationKind::Cumulene | CoordinationKind::LinearSp)
+                && z == 6
+            {
+                Element::C
+            } else {
+                Element::H
+            };
+
+            for &(dx, dy, dz, order) in dirs {
+                let idx = atoms.len();
+                let arm = if order == BondOrder::Single && ligand_el == Element::H {
+                    r
+                } else {
+                    (el.covalent_radius() * 2.0).clamp(1.18, 2.2)
+                };
+                atoms.push((ligand_el, [dx * arm, dy * arm, dz * arm]));
+                bonds.push((0, idx, order));
+            }
+
+            FragmentTemplate {
+                id: "el_periodic_custom",
+                name,
+                category: FragmentCategory::ElementHybrid,
+                atoms,
+                bonds,
+                attach_atom: 0,
+                attach_direction: [1.0, 0.0, 0.0],
+            }
+        }
+    }
+}
+
+/// Renders the compact Periodic Table (`H..Lr`, `X`, `Bq`) + coordination selector row.
+/// Returns `Some(FragmentTemplate)` whenever the user picks an element or coordination preset.
+pub fn draw_periodic_table_selector(
+    ui: &mut Ui,
+    selection: &mut PeriodicSelection,
+    coord: &mut CoordinationKind,
+    help: &mut HelpUiState,
+) -> Option<FragmentTemplate> {
+    let mut picked: Option<FragmentTemplate> = None;
+
+    const MAIN_ROWS: [[Option<PeriodicSelection>; 18]; 7] = [
+        // Row 1: H, X, Bq, He
+        [
+            Some(PeriodicSelection::Element(1)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(PeriodicSelection::DummyX),
+            Some(PeriodicSelection::GhostBq),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(PeriodicSelection::Element(2)),
+        ],
+        // Row 2: Li..Ne
+        [
+            Some(PeriodicSelection::Element(3)),
+            Some(PeriodicSelection::Element(4)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(PeriodicSelection::Element(5)),
+            Some(PeriodicSelection::Element(6)),
+            Some(PeriodicSelection::Element(7)),
+            Some(PeriodicSelection::Element(8)),
+            Some(PeriodicSelection::Element(9)),
+            Some(PeriodicSelection::Element(10)),
+        ],
+        // Row 3: Na..Ar
+        [
+            Some(PeriodicSelection::Element(11)),
+            Some(PeriodicSelection::Element(12)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(PeriodicSelection::Element(13)),
+            Some(PeriodicSelection::Element(14)),
+            Some(PeriodicSelection::Element(15)),
+            Some(PeriodicSelection::Element(16)),
+            Some(PeriodicSelection::Element(17)),
+            Some(PeriodicSelection::Element(18)),
+        ],
+        // Row 4: K..Kr
+        [
+            Some(PeriodicSelection::Element(19)),
+            Some(PeriodicSelection::Element(20)),
+            Some(PeriodicSelection::Element(21)),
+            Some(PeriodicSelection::Element(22)),
+            Some(PeriodicSelection::Element(23)),
+            Some(PeriodicSelection::Element(24)),
+            Some(PeriodicSelection::Element(25)),
+            Some(PeriodicSelection::Element(26)),
+            Some(PeriodicSelection::Element(27)),
+            Some(PeriodicSelection::Element(28)),
+            Some(PeriodicSelection::Element(29)),
+            Some(PeriodicSelection::Element(30)),
+            Some(PeriodicSelection::Element(31)),
+            Some(PeriodicSelection::Element(32)),
+            Some(PeriodicSelection::Element(33)),
+            Some(PeriodicSelection::Element(34)),
+            Some(PeriodicSelection::Element(35)),
+            Some(PeriodicSelection::Element(36)),
+        ],
+        // Row 5: Rb..Xe
+        [
+            Some(PeriodicSelection::Element(37)),
+            Some(PeriodicSelection::Element(38)),
+            Some(PeriodicSelection::Element(39)),
+            Some(PeriodicSelection::Element(40)),
+            Some(PeriodicSelection::Element(41)),
+            Some(PeriodicSelection::Element(42)),
+            Some(PeriodicSelection::Element(43)),
+            Some(PeriodicSelection::Element(44)),
+            Some(PeriodicSelection::Element(45)),
+            Some(PeriodicSelection::Element(46)),
+            Some(PeriodicSelection::Element(47)),
+            Some(PeriodicSelection::Element(48)),
+            Some(PeriodicSelection::Element(49)),
+            Some(PeriodicSelection::Element(50)),
+            Some(PeriodicSelection::Element(51)),
+            Some(PeriodicSelection::Element(52)),
+            Some(PeriodicSelection::Element(53)),
+            Some(PeriodicSelection::Element(54)),
+        ],
+        // Row 6: Cs, Ba, La, Hf..Rn
+        [
+            Some(PeriodicSelection::Element(55)),
+            Some(PeriodicSelection::Element(56)),
+            Some(PeriodicSelection::Element(57)),
+            Some(PeriodicSelection::Element(72)),
+            Some(PeriodicSelection::Element(73)),
+            Some(PeriodicSelection::Element(74)),
+            Some(PeriodicSelection::Element(75)),
+            Some(PeriodicSelection::Element(76)),
+            Some(PeriodicSelection::Element(77)),
+            Some(PeriodicSelection::Element(78)),
+            Some(PeriodicSelection::Element(79)),
+            Some(PeriodicSelection::Element(80)),
+            Some(PeriodicSelection::Element(81)),
+            Some(PeriodicSelection::Element(82)),
+            Some(PeriodicSelection::Element(83)),
+            Some(PeriodicSelection::Element(84)),
+            Some(PeriodicSelection::Element(85)),
+            Some(PeriodicSelection::Element(86)),
+        ],
+        // Row 7: Fr, Ra, Ac, Rf..Rg
+        [
+            Some(PeriodicSelection::Element(87)),
+            Some(PeriodicSelection::Element(88)),
+            Some(PeriodicSelection::Element(89)),
+            Some(PeriodicSelection::Element(104)),
+            Some(PeriodicSelection::Element(105)),
+            Some(PeriodicSelection::Element(106)),
+            Some(PeriodicSelection::Element(107)),
+            Some(PeriodicSelection::Element(108)),
+            Some(PeriodicSelection::Element(109)),
+            Some(PeriodicSelection::Element(110)),
+            Some(PeriodicSelection::Element(111)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+    ];
+
+    egui::ScrollArea::horizontal()
+        .id_salt("periodic_table_scroll")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+            egui::Grid::new("periodic_table_grid")
+                .spacing([2.0, 2.0])
+                .show(ui, |ui| {
+                    for row in MAIN_ROWS {
+                        for cell in row {
+                            draw_cell(ui, cell, selection, coord, &mut picked, help);
+                        }
+                        ui.end_row();
+                    }
+                    // Blank spacer gap before f-block
+                    ui.add_space(3.0);
+                    ui.end_row();
+                    // Lanthanides (Ce=58..=Lu=71) & Actinides (Th=90..=Lr=103)
+                    for start_z in [58_u8, 90_u8] {
+                        for col in 0..18_u8 {
+                            let cell = if (2..=15).contains(&col) {
+                                Some(PeriodicSelection::Element(start_z + (col - 2)))
+                            } else {
+                                None
+                            };
+                            draw_cell(ui, cell, selection, coord, &mut picked, help);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+
+    ui.add_space(4.0);
+    let (sym, full_name) = match *selection {
+        PeriodicSelection::DummyX => ("X", "Dummy Atom"),
+        PeriodicSelection::GhostBq => ("Bq", "Ghost Atom"),
+        PeriodicSelection::Element(z) => {
+            let el = Element::from_atomic_number(z).unwrap_or(Element::C);
+            (el.symbol(), el.name())
+        }
+    };
+    ui.label(RichText::new(format!("Select {full_name} Fragment:")).strong().small());
+    let coords = available_coordinations(*selection);
+    if !coords.contains(coord) {
+        *coord = coords[0];
+    }
+    ui.horizontal_wrapped(|ui| {
+        for c in coords {
+            let active = *coord == c;
+            let btn = ui.selectable_label(active, RichText::new(c.short_label(sym)).small());
+            with_tip(&btn, ui, HelpTopic::BuilderFragments, help);
+            if btn.clicked() {
+                *coord = c;
+                picked = Some(build_element_geometry_template(*selection, *coord));
+            }
+        }
+    });
+
+    picked
+}
+
+fn draw_cell(
+    ui: &mut Ui,
+    cell: Option<PeriodicSelection>,
+    selection: &mut PeriodicSelection,
+    coord: &mut CoordinationKind,
+    picked: &mut Option<FragmentTemplate>,
+    help: &mut HelpUiState,
+) {
+    let Some(item) = cell else {
+        ui.allocate_exact_size(egui::vec2(23.0, 20.0), egui::Sense::hover());
+        return;
+    };
+    let (sym, rgb) = match item {
+        PeriodicSelection::DummyX => ("X", [180_u8, 120, 200]),
+        PeriodicSelection::GhostBq => ("Bq", [120_u8, 180, 205]),
+        PeriodicSelection::Element(z) => {
+            let el = Element::from_atomic_number(z).unwrap_or(Element::C);
+            (el.symbol(), el.data().cpk_rgb)
+        }
+    };
+    let active = *selection == item;
+    let fill = if active {
+        Color32::from_rgb(50, 125, 220)
+    } else {
+        Color32::from_rgb(
+            (u16::from(rgb[0]) / 4 + 36) as u8,
+            (u16::from(rgb[1]) / 4 + 38) as u8,
+            (u16::from(rgb[2]) / 4 + 44) as u8,
+        )
+    };
+    let btn = egui::Button::new(RichText::new(sym).small().color(Color32::WHITE))
+        .fill(fill)
+        .min_size(egui::vec2(23.0, 20.0));
+    let r = ui.add(btn);
+    with_tip(&r, ui, HelpTopic::BuilderFragments, help);
+    if r.clicked() {
+        *selection = item;
+        *coord = default_coord_for(item);
+        *picked = Some(build_element_geometry_template(*selection, *coord));
+    }
+}

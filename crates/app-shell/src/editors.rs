@@ -1,0 +1,475 @@
+//! Phase 3 Structure Editors: Editable Atom List, Redundant Coordinates, Z-Matrix,
+//! Selection Filters, Connection Editor (QST2/QST3), PBC Crystal Editor, and Symmetry.
+
+use egui::Ui;
+use egui_extras::{Column, TableBuilder};
+use molecular_geometry::{
+    SymmetryTolerance, cartesian_to_zmatrix, detect_point_group,
+};
+use molecular_selection::{SelectionFilter, SelectionMode, apply_filter};
+use molecule_core::Element;
+use molecule_editor::{
+    ReplaceMoleculeCommand, auto_align_by_element_and_proximity, swap_atom_indices,
+    verify_frame_correspondence,
+};
+use molecule_model::{
+    FreezeState, Molecule, OniomLayer, RedundantAction, RedundantCoord, RedundantCoordKind,
+    UnitCell,
+};
+
+use crate::WorkbenchState;
+use crate::help_system::{HelpTopic, with_tip};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorSubTab {
+    AtomList,
+    RedundantCoords,
+    ZMatrix,
+    Selection,
+    Connection,
+    CrystalPbc,
+    Symmetry,
+}
+
+pub struct EditorUiState {
+    pub active_subtab: EditorSubTab,
+    pub filter_element: String,
+    pub filter_chain: String,
+    pub filter_residue: String,
+    pub filter_radius: f64,
+    pub scan_steps: u32,
+    pub scan_step_size: f64,
+    pub conn_frame_a: usize,
+    pub conn_frame_b: usize,
+    pub conn_swap_i: usize,
+    pub conn_swap_j: usize,
+    pub pbc_a: f64,
+    pub pbc_b: f64,
+    pub pbc_c: f64,
+    pub pbc_alpha: f64,
+    pub pbc_beta: f64,
+    pub pbc_gamma: f64,
+    pub sym_tol: SymmetryTolerance,
+}
+
+impl Default for EditorUiState {
+    fn default() -> Self {
+        Self {
+            active_subtab: EditorSubTab::AtomList,
+            filter_element: "C".into(),
+            filter_chain: "A".into(),
+            filter_residue: "ALA".into(),
+            filter_radius: 4.0,
+            scan_steps: 10,
+            scan_step_size: 0.1,
+            conn_frame_a: 0,
+            conn_frame_b: 1,
+            conn_swap_i: 0,
+            conn_swap_j: 1,
+            pbc_a: 10.0,
+            pbc_b: 10.0,
+            pbc_c: 10.0,
+            pbc_alpha: 90.0,
+            pbc_beta: 90.0,
+            pbc_gamma: 90.0,
+            sym_tol: SymmetryTolerance::Medium,
+        }
+    }
+}
+
+pub fn draw_structure_editors(ui: &mut Ui, state: &mut WorkbenchState, ui_state: &mut EditorUiState) {
+    ui.horizontal_wrapped(|ui| {
+        for (sub, lbl, topic) in [
+            (EditorSubTab::AtomList, "Atom List", HelpTopic::AtomListEditor),
+            (EditorSubTab::RedundantCoords, "Redundant", HelpTopic::RedundantCoordsEditor),
+            (EditorSubTab::ZMatrix, "Z-Matrix", HelpTopic::ZMatrixEditor),
+            (EditorSubTab::Selection, "Select", HelpTopic::SelectionFilters),
+            (EditorSubTab::Connection, "Connection", HelpTopic::ConnectionQstEditor),
+            (EditorSubTab::CrystalPbc, "PBC/Crystal", HelpTopic::CrystalPbcEditor),
+            (EditorSubTab::Symmetry, "Symmetry", HelpTopic::ReorientAndSymmetrize),
+        ] {
+            let r = ui.selectable_value(&mut ui_state.active_subtab, sub, lbl);
+            with_tip(&r, ui, topic, &mut state.help_ui);
+        }
+    });
+    ui.separator();
+
+    match ui_state.active_subtab {
+        EditorSubTab::AtomList => draw_atom_list_editor(ui, state),
+        EditorSubTab::RedundantCoords => draw_redundant_editor(ui, state, ui_state),
+        EditorSubTab::ZMatrix => draw_zmatrix_view(ui, state),
+        EditorSubTab::Selection => draw_selection_filters(ui, state, ui_state),
+        EditorSubTab::Connection => draw_connection_editor(ui, state, ui_state),
+        EditorSubTab::CrystalPbc => draw_pbc_editor(ui, state, ui_state),
+        EditorSubTab::Symmetry => draw_symmetry_panel(ui, state, ui_state),
+    }
+}
+
+fn commit_molecule_edit(state: &mut WorkbenchState, label: &str, next: Molecule) {
+    let idx = state.project.active_group_index;
+    if let Some(group) = state.project.groups.get_mut(idx) {
+        let _ = state
+            .history
+            .execute(Box::new(ReplaceMoleculeCommand::new(label, next)), group);
+        state.status_message = label.to_string();
+    }
+}
+
+fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
+    let Some(mol_orig) = state.active_molecule().cloned() else {
+        ui.label("No active molecule.");
+        return;
+    };
+    let mut edited: Option<(&str, Molecule)> = None;
+
+    TableBuilder::new(ui)
+        .striped(true)
+        .column(Column::auto().at_least(32.0))
+        .column(Column::auto().at_least(36.0))
+        .column(Column::auto().at_least(68.0))
+        .column(Column::auto().at_least(68.0))
+        .column(Column::auto().at_least(68.0))
+        .column(Column::auto().at_least(54.0))
+        .column(Column::remainder())
+        .header(20.0, |mut h| {
+            h.col(|ui| { ui.strong("#"); });
+            h.col(|ui| { ui.strong("El"); });
+            h.col(|ui| { ui.strong("X (Å)"); });
+            h.col(|ui| { ui.strong("Y (Å)"); });
+            h.col(|ui| { ui.strong("Z (Å)"); });
+            h.col(|ui| { ui.strong("Frz"); });
+            h.col(|ui| { ui.strong("ONIOM"); });
+        })
+        .body(|body| {
+            body.rows(20.0, mol_orig.atoms.len(), |mut row| {
+                let idx = row.index();
+                let atom = &mol_orig.atoms[idx];
+                row.col(|ui| {
+                    let selected = mol_orig.selection.contains(idx);
+                    if ui.selectable_label(selected, format!("{}", idx + 1)).clicked() {
+                        let mut next = mol_orig.clone();
+                        next.selection.toggle(idx);
+                        edited = Some(("Toggle Selection", next));
+                    }
+                });
+                row.col(|ui| { ui.label(atom.kind.symbol()); });
+                for axis in 0..3 {
+                    row.col(|ui| {
+                        let mut val = atom.position[axis];
+                        if ui
+                            .add(egui::DragValue::new(&mut val).speed(0.01).max_decimals(4))
+                            .changed()
+                        {
+                            let mut next = mol_orig.clone();
+                            next.atoms[idx].position[axis] = val;
+                            edited = Some(("Edit Atom Coordinate", next));
+                        }
+                    });
+                }
+                row.col(|ui| {
+                    let mut frz = atom.frozen == FreezeState::Frozen;
+                    if ui.checkbox(&mut frz, "").changed() {
+                        let mut next = mol_orig.clone();
+                        next.atoms[idx].frozen = if frz { FreezeState::Frozen } else { FreezeState::Free };
+                        edited = Some(("Toggle Freeze", next));
+                    }
+                });
+                row.col(|ui| {
+                    let label = match atom.oniom_layer {
+                        Some(OniomLayer::High) => "H",
+                        Some(OniomLayer::Medium) => "M",
+                        Some(OniomLayer::Low) => "L",
+                        None => "-",
+                    };
+                    if ui.small_button(label).clicked() {
+                        let mut next = mol_orig.clone();
+                        next.atoms[idx].oniom_layer = match atom.oniom_layer {
+                            None => Some(OniomLayer::High),
+                            Some(OniomLayer::High) => Some(OniomLayer::Medium),
+                            Some(OniomLayer::Medium) => Some(OniomLayer::Low),
+                            Some(OniomLayer::Low) => None,
+                        };
+                        edited = Some(("Cycle ONIOM Layer", next));
+                    }
+                });
+            });
+        });
+
+    if let Some((label, next)) = edited {
+        commit_molecule_edit(state, label, next);
+    }
+}
+
+fn draw_redundant_editor(ui: &mut Ui, state: &mut WorkbenchState, ui_state: &mut EditorUiState) {
+    let Some(mut next_mol) = state.active_molecule().cloned() else {
+        return;
+    };
+    let sel: Vec<usize> = next_mol.selection.atoms.iter().copied().collect();
+    ui.label(format!("Selected atoms ({}): {:?}", sel.len(), sel.iter().map(|i| i + 1).collect::<Vec<_>>()));
+
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut ui_state.scan_steps).prefix("Steps: "));
+        ui.add(egui::DragValue::new(&mut ui_state.scan_step_size).speed(0.01).prefix("Step: "));
+    });
+
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        let kind_opt = match sel.len() {
+            1 => Some(RedundantCoordKind::CartesianAll),
+            2 => Some(RedundantCoordKind::Bond),
+            3 => Some(RedundantCoordKind::Angle),
+            4 => Some(RedundantCoordKind::Dihedral),
+            _ => None,
+        };
+        if let Some(kind) = kind_opt {
+            if ui.button("Freeze (F)").clicked() {
+                next_mol.redundant_coords.push(RedundantCoord {
+                    kind,
+                    atoms: sel.clone(),
+                    action: RedundantAction::Freeze,
+                });
+                changed = true;
+            }
+            if ui.button("Kill (K)").clicked() {
+                next_mol.redundant_coords.push(RedundantCoord {
+                    kind,
+                    atoms: sel.clone(),
+                    action: RedundantAction::Kill,
+                });
+                changed = true;
+            }
+            if ui.button("Scan (S)").clicked() {
+                next_mol.redundant_coords.push(RedundantCoord {
+                    kind,
+                    atoms: sel.clone(),
+                    action: RedundantAction::Scan {
+                        steps: ui_state.scan_steps,
+                        step_size: ui_state.scan_step_size,
+                    },
+                });
+                changed = true;
+            }
+        } else {
+            ui.label("Select 1-4 atoms in 3D to add a redundant coordinate.");
+        }
+    });
+
+    ui.separator();
+    let mut remove_idx = None;
+    for (i, rc) in next_mol.redundant_coords.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let idxs: Vec<String> = rc.atoms.iter().map(|a| (a + 1).to_string()).collect();
+            ui.monospace(format!("{:?} [{}] -> {:?}", rc.kind, idxs.join(","), rc.action));
+            if ui.small_button("X").clicked() {
+                remove_idx = Some(i);
+            }
+        });
+    }
+    if let Some(ri) = remove_idx {
+        next_mol.redundant_coords.remove(ri);
+        changed = true;
+    }
+    if changed {
+        commit_molecule_edit(state, "Update Redundant Coordinates", next_mol);
+    }
+}
+
+fn draw_zmatrix_view(ui: &mut Ui, state: &WorkbenchState) {
+    let Some(mol) = state.active_molecule() else {
+        return;
+    };
+    let rows = cartesian_to_zmatrix(mol);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for (i, r) in rows.iter().enumerate() {
+            let mut line = format!("{:>3} {:<3}", i + 1, r.kind.symbol());
+            if let (Some(a1), Some(d)) = (r.ref_dist_atom, r.dist_angstrom) {
+                line.push_str(&format!("  {:>3} {:8.4}", a1 + 1, d));
+            }
+            if let (Some(a2), Some(ang)) = (r.ref_angle_atom, r.angle_deg) {
+                line.push_str(&format!("  {:>3} {:8.3}", a2 + 1, ang));
+            }
+            if let (Some(a3), Some(dih)) = (r.ref_dihedral_atom, r.dihedral_deg) {
+                line.push_str(&format!("  {:>3} {:9.3}", a3 + 1, dih));
+            }
+            ui.monospace(line);
+        }
+    });
+}
+
+fn draw_selection_filters(ui: &mut Ui, state: &mut WorkbenchState, ui_state: &mut EditorUiState) {
+    let Some(mut next) = state.active_molecule().cloned() else {
+        return;
+    };
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.label("Element:");
+        ui.text_edit_singleline(&mut ui_state.filter_element);
+        if ui.button("Select").clicked()
+            && let Ok(el) = Element::from_symbol(&ui_state.filter_element) {
+                apply_filter(&mut next, &SelectionFilter::ByElement(el), SelectionMode::Replace);
+                changed = true;
+            }
+    });
+    ui.horizontal(|ui| {
+        ui.label("PDB Chain:");
+        ui.text_edit_singleline(&mut ui_state.filter_chain);
+        if ui.button("Select").clicked()
+            && let Some(ch) = ui_state.filter_chain.chars().next() {
+                apply_filter(&mut next, &SelectionFilter::ByPdbChain(ch), SelectionMode::Replace);
+                changed = true;
+            }
+    });
+    ui.horizontal(|ui| {
+        ui.label("PDB Residue:");
+        ui.text_edit_singleline(&mut ui_state.filter_residue);
+        if ui.button("Select").clicked() {
+            apply_filter(
+                &mut next,
+                &SelectionFilter::ByPdbResidueName(ui_state.filter_residue.clone()),
+                SelectionMode::Replace,
+            );
+            changed = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut ui_state.filter_radius).speed(0.1).prefix("Within Å: "));
+        if ui.button("Expand Sphere").clicked() {
+            let seeds: Vec<usize> = next.selection.atoms.iter().copied().collect();
+            apply_filter(
+                &mut next,
+                &SelectionFilter::WithinRadius {
+                    seeds,
+                    radius_angstrom: ui_state.filter_radius,
+                },
+                SelectionMode::Add,
+            );
+            changed = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Select Connected").clicked()
+            && let Some(&first) = next.selection.atoms.iter().next() {
+                apply_filter(&mut next, &SelectionFilter::ConnectedFragment(first), SelectionMode::Replace);
+                changed = true;
+            }
+        if ui.button("Invert").clicked() {
+            apply_filter(&mut next, &SelectionFilter::Invert, SelectionMode::Replace);
+            changed = true;
+        }
+        if ui.button("Clear").clicked() {
+            next.selection.clear();
+            changed = true;
+        }
+    });
+
+    if changed {
+        commit_molecule_edit(state, "Apply Selection Filter", next);
+    }
+}
+
+fn draw_connection_editor(ui: &mut Ui, state: &mut WorkbenchState, ui_state: &mut EditorUiState) {
+    let group_idx = state.project.active_group_index;
+    let Some(group) = state.project.groups.get_mut(group_idx) else {
+        return;
+    };
+    if group.frames.len() < 2 {
+        ui.label("Connection Editor requires 2+ frames in the Molecule Group (e.g. Reactant/Product for QST2).");
+        return;
+    }
+    let max_f = group.frames.len() - 1;
+    ui_state.conn_frame_a = ui_state.conn_frame_a.min(max_f);
+    ui_state.conn_frame_b = ui_state.conn_frame_b.min(max_f);
+
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut ui_state.conn_frame_a).range(0..=max_f).prefix("Frame A: "));
+        ui.add(egui::DragValue::new(&mut ui_state.conn_frame_b).range(0..=max_f).prefix("Frame B: "));
+    });
+
+    let mismatches = verify_frame_correspondence(
+        &group.frames[ui_state.conn_frame_a],
+        &group.frames[ui_state.conn_frame_b],
+    );
+    ui.label(format!("Mismatches detected: {}", mismatches.len()));
+    for m in mismatches.iter().take(8) {
+        ui.colored_label(egui::Color32::LIGHT_RED, format!("Atom {}: {}", m.atom_index + 1, m.reason));
+    }
+
+    ui.horizontal(|ui| {
+        if ui.button("Auto-Align Frame B to A").clicked() && ui_state.conn_frame_a != ui_state.conn_frame_b {
+            let fa = group.frames[ui_state.conn_frame_a].clone();
+            let swaps = auto_align_by_element_and_proximity(&fa, &mut group.frames[ui_state.conn_frame_b]);
+            state.status_message = format!("Auto-aligned Frame B ({swaps} swaps)");
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut ui_state.conn_swap_i).prefix("Swap i (0-based): "));
+        ui.add(egui::DragValue::new(&mut ui_state.conn_swap_j).prefix("j: "));
+        if ui.button("Swap in Frame B").clicked() {
+            swap_atom_indices(
+                &mut group.frames[ui_state.conn_frame_b],
+                ui_state.conn_swap_i,
+                ui_state.conn_swap_j,
+            );
+        }
+    });
+}
+
+fn draw_pbc_editor(ui: &mut Ui, state: &mut WorkbenchState, ui_state: &mut EditorUiState) {
+    let Some(mut next) = state.active_molecule().cloned() else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut ui_state.pbc_a).speed(0.1).prefix("a (Å): "));
+        ui.add(egui::DragValue::new(&mut ui_state.pbc_b).speed(0.1).prefix("b (Å): "));
+        ui.add(egui::DragValue::new(&mut ui_state.pbc_c).speed(0.1).prefix("c (Å): "));
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut ui_state.pbc_alpha).speed(0.5).prefix("α (°): "));
+        ui.add(egui::DragValue::new(&mut ui_state.pbc_beta).speed(0.5).prefix("β (°): "));
+        ui.add(egui::DragValue::new(&mut ui_state.pbc_gamma).speed(0.5).prefix("γ (°): "));
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Apply 3D Unit Cell").clicked() {
+            next.unit_cell = Some(UnitCell::from_parameters(
+                ui_state.pbc_a,
+                ui_state.pbc_b,
+                ui_state.pbc_c,
+                ui_state.pbc_alpha,
+                ui_state.pbc_beta,
+                ui_state.pbc_gamma,
+            ));
+            commit_molecule_edit(state, "Set PBC Unit Cell", next.clone());
+        }
+        if next.unit_cell.is_some() && ui.button("Remove PBC").clicked() {
+            next.unit_cell = None;
+            commit_molecule_edit(state, "Remove PBC Unit Cell", next.clone());
+        }
+    });
+    if let Some(cell) = &next.unit_cell {
+        ui.separator();
+        ui.strong("Translation Vectors (Tv, Å)");
+        for (i, v) in cell.vectors.iter().enumerate() {
+            ui.monospace(format!("Tv{}: {:9.4} {:9.4} {:9.4}", i + 1, v[0], v[1], v[2]));
+        }
+    }
+}
+
+fn draw_symmetry_panel(ui: &mut Ui, state: &WorkbenchState, ui_state: &mut EditorUiState) {
+    let Some(mol) = state.active_molecule() else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label("Tolerance:");
+        ui.selectable_value(&mut ui_state.sym_tol, SymmetryTolerance::Tight, "Tight (0.01)");
+        ui.selectable_value(&mut ui_state.sym_tol, SymmetryTolerance::Medium, "Medium (0.05)");
+        ui.selectable_value(&mut ui_state.sym_tol, SymmetryTolerance::Loose, "Loose (0.15)");
+    });
+    let info = detect_point_group(mol, ui_state.sym_tol);
+    ui.separator();
+    ui.heading(format!("Point Group: {}", info.symbol));
+    ui.label(format!(
+        "Highest Cn: {} | Inversion: {} | Mirror: {}",
+        info.highest_proper_order, info.has_inversion, info.has_mirror
+    ));
+}

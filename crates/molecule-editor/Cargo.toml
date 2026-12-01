@@ -1,0 +1,11 @@
+[package]
+name = "molecule-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Undo/Redo command engine and structural editing primitives for MoleculeGroup"
+
+[dependencies]
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+thiserror = { workspace = true }

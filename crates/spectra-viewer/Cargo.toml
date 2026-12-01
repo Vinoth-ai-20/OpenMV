@@ -1,0 +1,11 @@
+[package]
+name = "spectra-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gaussian-output-parser = { path = "../gaussian-output-parser" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+vibration-viewer = { path = "../vibration-viewer" }

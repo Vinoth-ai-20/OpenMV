@@ -1,0 +1,13 @@
+[package]
+name = "gaussian-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gaussian input (.gjf / .com) parser, Z-matrix resolver, and route generator"
+
+[dependencies]
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+molecular-geometry = { path = "../molecular-geometry" }
+serde = { workspace = true }
+thiserror = { workspace = true }

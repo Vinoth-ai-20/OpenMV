@@ -1,0 +1,12 @@
+[package]
+name = "molecular-selection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Atom, bond, fragment, PDB residue, and spatial selection filters"
+
+[dependencies]
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+molecular-geometry = { path = "../molecular-geometry" }
+serde = { workspace = true }

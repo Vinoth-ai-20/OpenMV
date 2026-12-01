@@ -1,0 +1,15 @@
+[package]
+name = "project-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lossless .gvos workspace project serialization and dirty-state tracking"
+
+[dependencies]
+molecule-model = { path = "../molecule-model" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+molecule-core = { path = "../molecule-core" }

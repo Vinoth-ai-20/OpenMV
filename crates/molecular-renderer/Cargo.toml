@@ -1,0 +1,18 @@
+[package]
+name = "molecular-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "wgpu 3D molecular renderer using GPU-instanced raycasted sphere and cylinder impostors"
+
+[dependencies]
+bytemuck = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+glam = { workspace = true }
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+molecular-visualization = { path = "../molecular-visualization" }
+preferences = { path = "../preferences" }
+volumetric-data = { path = "../volumetric-data" }
+wgpu = { workspace = true }

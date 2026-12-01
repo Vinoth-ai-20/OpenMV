@@ -1,0 +1,11 @@
+[package]
+name = "preferences"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "User preferences, display defaults, color schemes, and calculation scheme templates"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }

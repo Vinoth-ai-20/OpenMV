@@ -1,0 +1,15 @@
+[package]
+name = "volumetric-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gaussian .cube parser/writer, Marching Cubes isosurfaces, mapped scalar fields, and 2D contours"
+
+[dependencies]
+glam = { workspace = true }
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+molecular-geometry = { path = "../molecular-geometry" }
+rayon = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

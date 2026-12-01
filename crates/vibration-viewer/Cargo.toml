@@ -1,0 +1,11 @@
+[package]
+name = "vibration-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gaussian-output-parser = { path = "../gaussian-output-parser" }
+molecule-core = { path = "../molecule-core" }
+serde = { workspace = true }
+thiserror = { workspace = true }

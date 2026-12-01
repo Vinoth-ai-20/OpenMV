@@ -1,0 +1,12 @@
+[package]
+name = "molecular-visualization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Display styles, color schemes, atomic/bond labels, and overlay vector policy"
+
+[dependencies]
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+preferences = { path = "../preferences" }
+serde = { workspace = true }

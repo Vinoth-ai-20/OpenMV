@@ -1,0 +1,155 @@
+#![forbid(unsafe_code)]
+//! Application preferences, color settings, display defaults, and external tool paths.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum PreferencesError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("TOML serialization error: {0}")]
+    TomlSer(#[from] toml::ser::Error),
+    #[error("TOML deserialization error: {0}")]
+    TomlDe(#[from] toml::de::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DisplayStyle {
+    #[default]
+    BallAndStick,
+    Tube,
+    Wireframe,
+    SpaceFill,
+    OniomMixed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DisplayPreferences {
+    pub default_style: DisplayStyle,
+    pub show_hydrogens: bool,
+    pub show_dummy_atoms: bool,
+    pub show_labels: bool,
+    pub background_rgb: [f32; 3],
+    pub depth_cue_fog: bool,
+    pub perspective: bool,
+}
+
+impl Default for DisplayPreferences {
+    fn default() -> Self {
+        Self {
+            default_style: DisplayStyle::BallAndStick,
+            show_hydrogens: true,
+            show_dummy_atoms: true,
+            show_labels: false,
+            background_rgb: [0.09, 0.11, 0.14],
+            depth_cue_fog: true,
+            perspective: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ExternalEnginePreferences {
+    pub gaussian_executable: Option<String>,
+    pub formchk_executable: Option<String>,
+    pub cubegen_executable: Option<String>,
+    pub orca_executable: Option<String>,
+    #[serde(default)]
+    pub openqc_executable: Option<String>,
+    #[serde(default)]
+    pub openqc_backend: Option<String>,
+    pub gauss_exedir: Option<String>,
+    pub scratch_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalculationScheme {
+    pub name: String,
+    pub route: String,
+    pub mem_spec: String,
+    pub nproc: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppPreferences {
+    pub schema_version: u32,
+    pub display: DisplayPreferences,
+    pub external_engines: ExternalEnginePreferences,
+    pub schemes: Vec<CalculationScheme>,
+    pub rebond_tolerance_angstrom: f64,
+    pub recent_files: Vec<String>,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            display: DisplayPreferences::default(),
+            external_engines: ExternalEnginePreferences::default(),
+            schemes: vec![
+                CalculationScheme {
+                    name: "B3LYP-D3BJ/6-31G(d) Opt+Freq".into(),
+                    route: "#P B3LYP/6-31G(d) EmpiricalDispersion=GD3BJ Opt Freq".into(),
+                    mem_spec: "2GB".into(),
+                    nproc: 4,
+                },
+                CalculationScheme {
+                    name: "wB97XD/Def2TZVP Single Point".into(),
+                    route: "#P wB97XD/Def2TZVP".into(),
+                    mem_spec: "4GB".into(),
+                    nproc: 4,
+                },
+            ],
+            rebond_tolerance_angstrom: 0.45,
+            recent_files: Vec::new(),
+        }
+    }
+}
+
+impl AppPreferences {
+    pub fn load_from_file(path: &Path) -> Result<Self, PreferencesError> {
+        let text = fs::read_to_string(path)?;
+        Ok(toml::from_str(&text)?)
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> Result<(), PreferencesError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let text = toml::to_string_pretty(self)?;
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// Returns a user-writable default TOML path (`~/.config/gaussview-oss/preferences.toml` or OS equivalent).
+    #[must_use]
+    pub fn default_config_path() -> std::path::PathBuf {
+        let base = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+                    .join(".config")
+            });
+        base.join("gaussview-oss").join("preferences.toml")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_toml_roundtrip() {
+        let prefs = AppPreferences::default();
+        let text = toml::to_string_pretty(&prefs).unwrap();
+        let decoded: AppPreferences = toml::from_str(&text).unwrap();
+        assert_eq!(prefs, decoded);
+    }
+}

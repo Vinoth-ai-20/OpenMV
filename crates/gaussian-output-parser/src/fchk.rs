@@ -1,0 +1,311 @@
+//! Gaussian formatted checkpoint (`.fchk` / `.fch`) parser.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use molecule_core::{Element, bohr_to_angstrom};
+use molecule_model::{Atom, ChargeModel, Molecule};
+use molecular_geometry::rebond;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum FchkError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("malformed .fchk file: {0}")]
+    Malformed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FchkData {
+    pub title: String,
+    pub job_line: String,
+    pub charge: i32,
+    pub multiplicity: u16,
+    pub num_electrons: usize,
+    pub num_alpha: usize,
+    pub num_beta: usize,
+    pub num_basis_functions: usize,
+    pub num_independent_functions: usize,
+    pub atomic_numbers: Vec<u8>,
+    pub coordinates_angstrom: Vec<[f64; 3]>,
+    pub alpha_orbital_energies_ha: Vec<f64>,
+    pub beta_orbital_energies_ha: Vec<f64>,
+    pub alpha_mo_coefficients: Vec<f64>,
+    pub beta_mo_coefficients: Vec<f64>,
+    pub mulliken_charges: Vec<f64>,
+    pub dipole_moment_au: Option<[f64; 3]>,
+    pub scf_energy_ha: Option<f64>,
+    pub total_energy_ha: Option<f64>,
+    pub real_atomic_weights: Vec<f64>,
+    pub cartesian_force_constants: Vec<f64>,
+    pub vib_frequencies_cm1: Vec<f64>,
+    pub vib_modes: Vec<f64>,
+}
+
+impl FchkData {
+    /// Materializes a `Molecule` with coordinates, Mulliken charges, and covalent bonds.
+    #[must_use]
+    pub fn to_molecule(&self, id: u64) -> Molecule {
+        let mut mol = Molecule::new(id, self.title.clone());
+        mol.charge = self.charge;
+        mol.multiplicity = self.multiplicity;
+        mol.metadata.source_format = Some("fchk".into());
+        mol.metadata.energy_hartree = self.total_energy_ha.or(self.scf_energy_ha);
+
+        for (i, (&z, &pos)) in self
+            .atomic_numbers
+            .iter()
+            .zip(self.coordinates_angstrom.iter())
+            .enumerate()
+        {
+            let el = Element::from_atomic_number(z).unwrap_or(Element::DUMMY);
+            let mut atom = Atom::new(el, pos);
+            if let Some(&q) = self.mulliken_charges.get(i) {
+                atom.partial_charges.insert(ChargeModel::Mulliken, q);
+            }
+            mol.add_atom(atom);
+        }
+        rebond(&mut mol, 0.45);
+        mol
+    }
+}
+
+pub fn parse_fchk_file(path: &Path) -> Result<FchkData, FchkError> {
+    let file = File::open(path)?;
+    parse_fchk(BufReader::new(file))
+}
+
+pub fn parse_fchk<R: BufRead>(reader: R) -> Result<FchkData, FchkError> {
+    let mut lines = reader.lines();
+    let title = lines
+        .next()
+        .ok_or_else(|| FchkError::Malformed("missing line 1 title".into()))??
+        .trim()
+        .to_string();
+    let job_line = lines
+        .next()
+        .ok_or_else(|| FchkError::Malformed("missing line 2 job summary".into()))??
+        .trim()
+        .to_string();
+
+    let mut data = FchkData {
+        title,
+        job_line,
+        charge: 0,
+        multiplicity: 1,
+        num_electrons: 0,
+        num_alpha: 0,
+        num_beta: 0,
+        num_basis_functions: 0,
+        num_independent_functions: 0,
+        atomic_numbers: Vec::new(),
+        coordinates_angstrom: Vec::new(),
+        alpha_orbital_energies_ha: Vec::new(),
+        beta_orbital_energies_ha: Vec::new(),
+        alpha_mo_coefficients: Vec::new(),
+        beta_mo_coefficients: Vec::new(),
+        mulliken_charges: Vec::new(),
+        dipole_moment_au: None,
+        scf_energy_ha: None,
+        total_energy_ha: None,
+        real_atomic_weights: Vec::new(),
+        cartesian_force_constants: Vec::new(),
+        vib_frequencies_cm1: Vec::new(),
+        vib_modes: Vec::new(),
+    };
+
+    enum ArrayTarget {
+        AtomicNumbers,
+        Coordinates,
+        RealAtomicWeights,
+        AlphaOrbEnergies,
+        BetaOrbEnergies,
+        AlphaMoCoeffs,
+        BetaMoCoeffs,
+        MullikenCharges,
+        Dipole,
+        CartesianForceConstants,
+        VibE2,
+        VibModes,
+        Skip,
+    }
+
+    struct ActiveFchkArray {
+        target: ArrayTarget,
+        is_real: bool,
+        expected: usize,
+        reals: Vec<f64>,
+        ints: Vec<i64>,
+    }
+    let mut active_array: Option<ActiveFchkArray> = None;
+
+    for line_res in lines {
+        let line = line_res?;
+        if let Some(ref mut active) = active_array {
+            for tok in line.split_whitespace() {
+                if active.is_real {
+                    if let Some(v) = parse_fortran_f64(tok) {
+                        active.reals.push(v);
+                    }
+                } else if let Ok(v) = tok.parse::<i64>() {
+                    active.ints.push(v);
+                }
+            }
+            let current_len = if active.is_real {
+                active.reals.len()
+            } else {
+                active.ints.len()
+            };
+            if current_len >= active.expected {
+                let finished = active_array.take().unwrap();
+                match finished.target {
+                    ArrayTarget::AtomicNumbers => {
+                        data.atomic_numbers = finished
+                            .ints
+                            .into_iter()
+                            .map(|v| v.clamp(0, 118) as u8)
+                            .collect();
+                    }
+                    ArrayTarget::Coordinates => {
+                        data.coordinates_angstrom = finished
+                            .reals
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|c| {
+                                [
+                                    bohr_to_angstrom(c[0]),
+                                    bohr_to_angstrom(c[1]),
+                                    bohr_to_angstrom(c[2]),
+                                ]
+                            })
+                            .collect();
+                    }
+                    ArrayTarget::AlphaOrbEnergies => data.alpha_orbital_energies_ha = finished.reals,
+                    ArrayTarget::BetaOrbEnergies => data.beta_orbital_energies_ha = finished.reals,
+                    ArrayTarget::AlphaMoCoeffs => data.alpha_mo_coefficients = finished.reals,
+                    ArrayTarget::BetaMoCoeffs => data.beta_mo_coefficients = finished.reals,
+                    ArrayTarget::MullikenCharges => data.mulliken_charges = finished.reals,
+                    ArrayTarget::RealAtomicWeights => data.real_atomic_weights = finished.reals,
+                    ArrayTarget::CartesianForceConstants => {
+                        data.cartesian_force_constants = finished.reals
+                    }
+                    ArrayTarget::Dipole if finished.reals.len() >= 3 => {
+                        data.dipole_moment_au =
+                            Some([finished.reals[0], finished.reals[1], finished.reals[2]]);
+                    }
+                    ArrayTarget::VibE2 => {
+                        // First N_modes entries of Vib-E2 are harmonic frequencies (cm^-1).
+                        data.vib_frequencies_cm1 = finished.reals;
+                    }
+                    ArrayTarget::VibModes => data.vib_modes = finished.reals,
+                    ArrayTarget::Dipole | ArrayTarget::Skip => {}
+                }
+            }
+            continue;
+        }
+
+        // Gaussian .fchk header lines have a 40-char label, type ('I' or 'R' at col 43), optional 'N='.
+        if line.len() < 45 {
+            continue;
+        }
+        let label = line.get(0..40).unwrap_or("").trim();
+        let rest = line.get(40..).unwrap_or("").trim();
+        let toks: Vec<&str> = rest.split_whitespace().collect();
+        if toks.len() < 2 {
+            continue;
+        }
+        let kind = toks[0];
+        if toks[1] == "N=" {
+            let count: usize = toks.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let is_real = kind == "R";
+            let target = match label {
+                "Atomic numbers" => ArrayTarget::AtomicNumbers,
+                "Current cartesian coordinates" => ArrayTarget::Coordinates,
+                "Real atomic weights" => ArrayTarget::RealAtomicWeights,
+                "Alpha Orbital Energies" => ArrayTarget::AlphaOrbEnergies,
+                "Beta Orbital Energies" => ArrayTarget::BetaOrbEnergies,
+                "Alpha MO coefficients" => ArrayTarget::AlphaMoCoeffs,
+                "Beta MO coefficients" => ArrayTarget::BetaMoCoeffs,
+                "Mulliken Charges" => ArrayTarget::MullikenCharges,
+                "Dipole Moment" => ArrayTarget::Dipole,
+                "Cartesian Force Constants" => ArrayTarget::CartesianForceConstants,
+                "Vib-E2" => ArrayTarget::VibE2,
+                "Vib-Modes" => ArrayTarget::VibModes,
+                _ => ArrayTarget::Skip,
+            };
+            if count > 0 {
+                active_array = Some(ActiveFchkArray {
+                    target,
+                    is_real,
+                    expected: count,
+                    reals: Vec::new(),
+                    ints: Vec::new(),
+                });
+            }
+        } else {
+            match (label, kind) {
+                ("Charge", "I") => data.charge = toks[1].parse().unwrap_or(0),
+                ("Multiplicity", "I") => data.multiplicity = toks[1].parse().unwrap_or(1),
+                ("Number of electrons", "I") => data.num_electrons = toks[1].parse().unwrap_or(0),
+                ("Number of alpha electrons", "I") => data.num_alpha = toks[1].parse().unwrap_or(0),
+                ("Number of beta electrons", "I") => data.num_beta = toks[1].parse().unwrap_or(0),
+                ("Number of basis functions", "I") => data.num_basis_functions = toks[1].parse().unwrap_or(0),
+                ("Number of independent functions", "I") => {
+                    data.num_independent_functions = toks[1].parse().unwrap_or(0)
+                }
+                ("SCF Energy", "R") => data.scf_energy_ha = parse_fortran_f64(toks[1]),
+                ("Total Energy", "R") => data.total_energy_ha = parse_fortran_f64(toks[1]),
+                _ => {}
+            }
+        }
+    }
+
+    Ok(data)
+}
+
+fn parse_fortran_f64(tok: &str) -> Option<f64> {
+    tok.replace('D', "E").replace('d', "e").parse::<f64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_sample_methanol_fchk() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Sample Files/methanols0.fchk");
+        let fchk = parse_fchk_file(&sample).unwrap();
+        assert_eq!(fchk.atomic_numbers, vec![6, 1, 1, 1, 8, 1]);
+        assert_eq!(fchk.coordinates_angstrom.len(), 6);
+        assert_eq!(fchk.num_electrons, 18);
+        assert_eq!(fchk.num_basis_functions, 58);
+        assert_eq!(fchk.alpha_orbital_energies_ha.len(), 58);
+        assert_eq!(fchk.alpha_mo_coefficients.len(), 58 * 58);
+        assert_eq!(fchk.mulliken_charges.len(), 6);
+        assert_eq!(fchk.real_atomic_weights.len(), 6);
+        assert_eq!(fchk.cartesian_force_constants.len(), 171);
+        assert!(fchk.dipole_moment_au.is_some());
+
+        let mol = fchk.to_molecule(1);
+        assert_eq!(mol.atoms.len(), 6);
+        assert!(mol.bonds.len() >= 5);
+    }
+
+    #[test]
+    fn handles_malformed_and_truncated_fchk_without_panicking() {
+        assert!(matches!(parse_fchk("".as_bytes()), Err(FchkError::Malformed(_))));
+        let malformed_header = "\
+Title
+SP RHF STO-3G
+Atomic numbers                           I   N=   999999999
+ 6 1 1
+";
+        let parsed = parse_fchk(malformed_header.as_bytes()).unwrap();
+        assert_eq!(parsed.atomic_numbers.len(), 0);
+    }
+}

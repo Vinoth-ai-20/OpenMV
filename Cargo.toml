@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/molecule-core",
+    "crates/molecule-model",
+    "crates/molecule-builder",
+    "crates/molecule-editor",
+    "crates/molecular-geometry",
+    "crates/molecular-selection",
+    "crates/molecular-visualization",
+    "crates/molecular-orbitals",
+    "crates/volumetric-data",
+    "crates/spectra-viewer",
+    "crates/vibration-viewer",
+    "crates/structure-io",
+    "crates/gaussian-io",
+    "crates/gaussian-output-parser",
+    "crates/external-engine-adapter",
+    "crates/job-manager",
+    "crates/preferences",
+    "crates/project-manager",
+    "crates/molecular-renderer",
+    "crates/image-export",
+    "crates/app-shell",
+    "crates/molecular-workbench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+egui = "0.37.0"
+egui_dock = { version = "0.22.0", features = ["serde"] }
+egui_extras = "0.37.0"
+egui_plot = "0.38.0"
+egui-wgpu = "0.37.0"
+flate2 = "1.1.11"
+glam = { version = "0.34.3", features = ["bytemuck", "serde"] }
+png = "0.18.1"
+pollster = "1.0.3"
+rayon = "1.12.0"
+rfd = "0.18.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "1.0"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+wgpu = "30.0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

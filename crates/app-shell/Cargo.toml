@@ -1,0 +1,37 @@
+[package]
+name = "app-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dockable desktop UI shell for GaussView-OSS built on egui, egui_dock, and wgpu"
+
+[dependencies]
+eframe = { workspace = true }
+egui = { workspace = true }
+egui_dock = { workspace = true }
+egui_extras = { workspace = true }
+egui_plot = { workspace = true }
+egui-wgpu = { workspace = true }
+external-engine-adapter = { path = "../external-engine-adapter" }
+gaussian-io = { path = "../gaussian-io" }
+gaussian-output-parser = { path = "../gaussian-output-parser" }
+glam = { workspace = true }
+image-export = { path = "../image-export" }
+job-manager = { path = "../job-manager" }
+molecular-geometry = { path = "../molecular-geometry" }
+molecular-orbitals = { path = "../molecular-orbitals" }
+molecular-renderer = { path = "../molecular-renderer" }
+molecular-selection = { path = "../molecular-selection" }
+molecular-visualization = { path = "../molecular-visualization" }
+molecule-builder = { path = "../molecule-builder" }
+molecule-core = { path = "../molecule-core" }
+molecule-editor = { path = "../molecule-editor" }
+molecule-model = { path = "../molecule-model" }
+preferences = { path = "../preferences" }
+project-manager = { path = "../project-manager" }
+rfd = { workspace = true }
+spectra-viewer = { path = "../spectra-viewer" }
+structure-io = { path = "../structure-io" }
+tracing = { workspace = true }
+vibration-viewer = { path = "../vibration-viewer" }
+volumetric-data = { path = "../volumetric-data" }

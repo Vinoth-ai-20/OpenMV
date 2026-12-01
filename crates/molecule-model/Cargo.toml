@@ -1,0 +1,11 @@
+[package]
+name = "molecule-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GUI-independent molecular graph, MoleculeGroup, PBC UnitCell, ONIOM, and selection data structures"
+
+[dependencies]
+molecule-core = { path = "../molecule-core" }
+serde = { workspace = true }
+thiserror = { workspace = true }

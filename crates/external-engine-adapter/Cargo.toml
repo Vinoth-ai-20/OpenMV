@@ -1,0 +1,14 @@
+[package]
+name = "external-engine-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gaussian-io = { path = "../gaussian-io" }
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+preferences = { path = "../preferences" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
