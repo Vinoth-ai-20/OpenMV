@@ -14,7 +14,7 @@ This inventory catalogs the documented capabilities of **GaussView 6** (`gv6.pdf
 |---|---|---|---|---|
 | Main Control Panel & Menu Bar (`File`, `Edit`, `View`, `Calculate`, `Results`, `Windows`, `Help`) | Documented (`gv6.pdf`, `gaussian.com`) | `app-shell`: dockable `egui_dock` workbench, `File/Edit/View/Tools` menus | Implementing | Compiled (`app-shell`) |
 | Molecule Groups & Multi-Document Management | Documented (`File => New => Create Molecule Group`) | `molecule-model` + `app-shell`: `MoleculeGroup` container holding ordered `Molecule` frames | Implemented | `project_json_roundtrip` |
-| Multiple Simultaneous Views & Synchronized Cameras | Documented (`View` windows, `Windows` menu) | `molecular-renderer` + `app-shell`: independent or camera-linked `Viewport3D(id)` dock tabs | Implemented | `cargo build --bin molecular-workbench` |
+| Multiple Simultaneous Views & Synchronized Cameras | Documented (`View` windows, `Windows` menu) | `molecular-renderer` + `app-shell`: independent or camera-linked `Viewport3D(id)` dock tabs | Implemented | `cargo build --bin openmv` |
 | Inquire Mode (Distance, Angle, Dihedral Readout) | Documented (`Inquire` builder button) | `molecular-renderer` + `molecular-geometry`: atom ray-pick & 2/3/4-atom distance/angle/dihedral HUD readout | Implemented | `water_zmatrix_and_geometry` |
 | Application Preferences (`Colors`, `Display Format`, `File/Directory`, `Job Setup`, `Vibrations`, `Clean`, `Movie`, `Image`) | Documented (`File => Preferences`) | `preferences`: versioned TOML config with display & calculation schemes | Implemented | `preferences_toml_roundtrip` |
 | Undo / Redo Stack | Documented (`Edit => Undo/Redo`) | `molecule-editor`: `UndoHistory` command-pattern stack per `MoleculeGroup` | Tested | `undo_redo_roundtrip` |
@@ -131,7 +131,7 @@ This inventory catalogs the documented capabilities of **GaussView 6** (`gv6.pdf
 ## Detailed Feature Specifications (Per-Feature Deep Dive)
 
 To keep specifications readable while satisfying every required dimension per major feature (purpose, user interaction, data, UI, implementation, public docs, authorized observations, expected tests, complexity, confidence), detailed specifications are organized across:
-- **Main UI, Builder (D), Structure Editors (E), MO Editor (H), Spectra/Vibrations (I), Results Viewer (J):** [UI_SPECIFICATION.md](file:///D:/Projects/GaussView-OSS/UI_SPECIFICATION.md) & [MOLECULAR_DATA_MODEL.md](file:///D:/Projects/GaussView-OSS/MOLECULAR_DATA_MODEL.md)
-- **3D Display (F), Surfaces & Volumetric Data (G), Rendering Performance (P):** [RENDERING_ARCHITECTURE.md](file:///D:/Projects/GaussView-OSS/RENDERING_ARCHITECTURE.md)
-- **Calculation Setup & Job Management (K):** [EXTERNAL_ENGINE_INTEGRATION.md](file:///D:/Projects/GaussView-OSS/EXTERNAL_ENGINE_INTEGRATION.md)
-- **File Import/Export Matrix (L):** [FILE_FORMATS.md](file:///D:/Projects/GaussView-OSS/FILE_FORMATS.md)
+- **Main UI, Builder (D), Structure Editors (E), MO Editor (H), Spectra/Vibrations (I), Results Viewer (J):** [UI_SPECIFICATION.md](UI_SPECIFICATION.md) & [MOLECULAR_DATA_MODEL.md](MOLECULAR_DATA_MODEL.md)
+- **3D Display (F), Surfaces & Volumetric Data (G), Rendering Performance (P):** [RENDERING_ARCHITECTURE.md](RENDERING_ARCHITECTURE.md)
+- **Calculation Setup & Job Management (K):** [EXTERNAL_ENGINE_INTEGRATION.md](EXTERNAL_ENGINE_INTEGRATION.md)
+- **File Import/Export Matrix (L):** [FILE_FORMATS.md](FILE_FORMATS.md)

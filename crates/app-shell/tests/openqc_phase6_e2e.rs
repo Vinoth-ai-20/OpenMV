@@ -1,4 +1,4 @@
-//! Phase 6 End-to-End integration test bridging OpenQC-RS (`openqc`) and GaussView-OSS:
+//! Phase 6 End-to-End integration test bridging OpenQC-RS (`openqc`) and OpenMV:
 //! - Graceful fallback when `openqc` is absent
 //! - `GaussianJobSpec` -> `OpenQcEngine` input generation -> `JobManager::submit_openqc_rpc`
 //! - Live SCF event streaming -> `.log` / `.fchk` / `.ochk` parsing
@@ -128,16 +128,16 @@ fn openqc_falls_back_gracefully_when_absent_and_roundtrips_live_workbench_pipeli
     let ochk_path = rec.checkpoint_path.as_ref().expect("ochk_path");
     assert!(ochk_path.exists(), "missing .ochk checkpoint");
 
-    // Parse `.log` into GaussView-OSS and check Opt + Freq + Dipole + Mulliken
-    let log = parse_log_file(&rec.output_path).expect("parse OpenQC .log in GaussView-OSS");
+    // Parse `.log` into OpenMV and check Opt + Freq + Dipole + Mulliken
+    let log = parse_log_file(&rec.output_path).expect("parse OpenQC .log in OpenMV");
     assert!(log.normal_termination, "OpenQC log must signal Normal termination");
     assert!(!log.optimization_steps.is_empty(), "expected parsed Opt steps from .log");
     assert_eq!(log.normal_modes.len(), 3, "H2O must have 3 vibrational modes in .log");
     assert!(log.dipole_total_debye.is_some(), "expected parsed Dipole in .log");
     assert!(!log.group.frames.is_empty());
 
-    // Parse `.fchk` into GaussView-OSS: MO diagram + isotopologue Hessian re-diagonalization!
-    let fchk = parse_fchk_file(fchk_path).expect("parse OpenQC .fchk in GaussView-OSS");
+    // Parse `.fchk` into OpenMV: MO diagram + isotopologue Hessian re-diagonalization!
+    let fchk = parse_fchk_file(fchk_path).expect("parse OpenQC .fchk in OpenMV");
     let mo_diag = MoDiagram::from_fchk(&fchk);
     assert_eq!(mo_diag.alpha_orbitals.len(), 7);
     let mut d2o_masses = fchk.real_atomic_weights.clone();

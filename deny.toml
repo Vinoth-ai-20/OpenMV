@@ -1,4 +1,4 @@
-# cargo-deny configuration for GaussView-OSS (MIT-compatible dependency policy)
+# cargo-deny configuration for OpenMV (MIT-compatible dependency policy)
 
 [graph]
 all-features = false

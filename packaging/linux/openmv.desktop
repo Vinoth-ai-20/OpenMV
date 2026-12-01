@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=GaussView-OSS
+Name=OpenMV
 Comment=Open-Source Molecular Modelling & Visualization Workbench
-Exec=molecular-workbench %F
+Exec=openmv %F
 Terminal=false
 Categories=Science;Chemistry;Education;
 MimeType=chemical/x-xyz;chemical/x-pdb;chemical/x-cif;chemical/x-mdl-molfile;chemical/x-gaussian-input;chemical/x-gaussian-log;chemical/x-gaussian-checkpoint;
-StartupWMClass=molecular-workbench
+StartupWMClass=openmv

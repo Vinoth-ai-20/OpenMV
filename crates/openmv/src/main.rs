@@ -1,4 +1,4 @@
-//! Binary entrypoint for GaussView-OSS molecular workbench.
+//! Binary entrypoint for OpenMV open-source molecular workbench.
 
 use std::path::PathBuf;
 
@@ -15,7 +15,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("GaussView-OSS Molecular Workbench")
+            .with_title("OpenMV — Open Molecular Workbench")
             .with_inner_size([1440.0, 900.0]),
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             ..Default::default()
@@ -25,7 +25,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "GaussView-OSS Molecular Workbench",
+        "OpenMV — Open Molecular Workbench",
         native_options,
         Box::new(move |cc| Ok(Box::new(WorkbenchApp::new(cc, initial_file.as_deref())))),
     )

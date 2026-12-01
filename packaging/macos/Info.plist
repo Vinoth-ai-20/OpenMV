@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>GaussView-OSS</string>
+  <string>OpenMV</string>
   <key>CFBundleDisplayName</key>
-  <string>GaussView-OSS</string>
+  <string>OpenMV</string>
   <key>CFBundleIdentifier</key>
-  <string>org.gaussview-oss.workbench</string>
+  <string>org.openmv.workbench</string>
   <key>CFBundleVersion</key>
   <string>0.1.0</string>
   <key>CFBundleShortVersionString</key>
   <string>0.1.0</string>
   <key>CFBundleExecutable</key>
-  <string>molecular-workbench</string>
+  <string>openmv</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>NSHighResolutionCapable</key>

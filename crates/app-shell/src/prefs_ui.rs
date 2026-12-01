@@ -28,7 +28,7 @@ impl Default for PrefsUiState {
 }
 
 pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
-    ui.heading("GaussView-OSS Preferences");
+    ui.heading("OpenMV Preferences");
     ui.columns(2, |cols| {
         cols[0].strong("Categories");
         for (cat, lbl) in [

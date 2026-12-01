@@ -558,7 +558,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 9. HELP
             ui.menu_button("Help", |ui| {
-                if ui.button("GaussView-OSS Help...\tF1").clicked() {
+                if ui.button("OpenMV Help...\tF1").clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::MouseNavigation;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
@@ -585,15 +585,15 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
                 ui.separator();
-                if ui.button("GaussView-OSS Tips...").clicked() {
+                if ui.button("OpenMV Tips...").clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::MouseNavigation;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
-                if ui.button("About GaussView-OSS...").clicked() {
+                if ui.button("About OpenMV...").clicked() {
                     ui.close();
                     app.state.status_message =
-                        "GaussView-OSS (MIT) — Open-Source Molecular Workbench & External QC Visualizer".into();
+                        "OpenMV (MIT) — Open-Source Molecular Workbench & External QC Visualizer".into();
                 }
             });
 

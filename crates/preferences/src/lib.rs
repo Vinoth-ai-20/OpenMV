@@ -125,7 +125,7 @@ impl AppPreferences {
         Ok(())
     }
 
-    /// Returns a user-writable default TOML path (`~/.config/gaussview-oss/preferences.toml` or OS equivalent).
+    /// Returns a user-writable default TOML path (`~/.config/openmv/preferences.toml` or OS equivalent).
     #[must_use]
     pub fn default_config_path() -> std::path::PathBuf {
         let base = std::env::var_os("APPDATA")
@@ -137,7 +137,7 @@ impl AppPreferences {
                     .unwrap_or_else(|| std::path::PathBuf::from("."))
                     .join(".config")
             });
-        base.join("gaussview-oss").join("preferences.toml")
+        base.join("openmv").join("preferences.toml")
     }
 }
 

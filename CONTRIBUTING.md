@@ -10,5 +10,5 @@
 
 - **Separation of Crates:** Keep `molecule-model` / `molecular-geometry` free of UI and `wgpu` dependencies.
 - **Data Integrity:** Never silently drop fields on import/export; emit explicit warnings for lossy format conversions.
-- **Test Coverage:** All new geometry math, parsers, and UI state transitions must ship with unit/round-trip tests (see [TESTING_STRATEGY.md](file:///D:/Projects/GaussView-OSS/TESTING_STRATEGY.md)).
-- **Status Discipline:** Update [FEATURE_INVENTORY.md](file:///D:/Projects/GaussView-OSS/FEATURE_INVENTORY.md) honestly (`Specified` -> `Implementing` -> `Implemented` -> `Tested` -> `Validated`). Never mark a feature complete merely because UI widgets exist.
+- **Test Coverage:** All new geometry math, parsers, and UI state transitions must ship with unit/round-trip tests (see [TESTING_STRATEGY.md](TESTING_STRATEGY.md)).
+- **Status Discipline:** Update [FEATURE_INVENTORY.md](FEATURE_INVENTORY.md) honestly (`Specified` -> `Implementing` -> `Implemented` -> `Tested` -> `Validated`). Never mark a feature complete merely because UI widgets exist.

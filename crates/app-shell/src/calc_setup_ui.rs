@@ -40,7 +40,7 @@ pub struct CalcSetupUiState {
 impl Default for CalcSetupUiState {
     fn default() -> Self {
         let work_dir = std::env::temp_dir()
-            .join("gaussview_oss_jobs")
+            .join("openmv_jobs")
             .to_string_lossy()
             .into_owned();
         let mut spec = GaussianJobSpec::default();

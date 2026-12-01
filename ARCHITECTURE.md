@@ -19,10 +19,10 @@ This document covers **Sections M, N, O, and P** of the Phase 1 architectural sp
 ### 2. Cargo Workspace Layout
 
 ```text
-gaussview-oss/
+openmv/
 ├── Cargo.toml                  # Workspace manifest, shared dependency pins, lints
 └── crates/
-    ├── molecular-workbench/    # Binary entrypoint, CLI args, tracing init, app bootstrap
+    ├── openmv/                 # Binary entrypoint, CLI args, tracing init, app bootstrap
     ├── app-shell/              # GPUI windows, menus, docking panels, keybindings, action dispatch
     ├── molecule-core/          # Periodic table data, atomic radii/masses, units (Bohr/Å, Hartree/eV)
     ├── molecule-model/         # Molecule, MoleculeGroup, Atom, Bond, PBC UnitCell, ONIOM, SelectionSet
@@ -137,7 +137,7 @@ gaussview-oss/
 
 ## P. Memory & Rendering Performance Strategy (Summary)
 
-Full GPU pipeline details are in [RENDERING_ARCHITECTURE.md](file:///D:/Projects/GaussView-OSS/RENDERING_ARCHITECTURE.md). Key architectural targets:
+Full GPU pipeline details are in [RENDERING_ARCHITECTURE.md](RENDERING_ARCHITECTURE.md). Key architectural targets:
 
 1. **Zero-Tessellation Molecular Primitives:** Render atoms and bonds as **GPU-instanced billboard/box raycasted sphere and cylinder impostors** (2 triangles per atom, 12 triangles/bounding prism per bond) rather than high-poly triangle meshes. A 100,000-atom biomolecule requires only ~3.2 MB of GPU instance data (`32 B/atom`) and renders at 60+ FPS with pixel-exact silhouette curvature and analytic normals.
 2. **Spatial Acceleration:** Use `rstar` R-trees for fast covalent rebonding ($O(N \log N)$ instead of $O(N^2)$), neighborhood queries, and CPU fallback picking.

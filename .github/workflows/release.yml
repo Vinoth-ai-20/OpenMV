@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build Release (${{ matrix.asset_label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_label: windows-x86_64
+            bin_name: openmv.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset_label: linux-x86_64
+            bin_name: openmv
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset_label: macos-aarch64
+            bin_name: openmv
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
+            libgtk-3-dev libvulkan1
+
+      - name: Build OpenMV release binary
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin openmv
+
+      - name: Package Windows ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "dist/openmv-${{ matrix.asset_label }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/openmv.exe" "$stage/openmv.exe"
+          Copy-Item "README.md", "LICENSE" "$stage/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/openmv-${{ github.ref_name }}-${{ matrix.asset_label }}.zip"
+
+      - name: Package Unix tar.gz
+        if: runner.os != 'Windows'
+        run: |
+          stage="dist/openmv-${{ matrix.asset_label }}"
+          mkdir -p "$stage"
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "$stage/"
+          cp README.md LICENSE "$stage/"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp packaging/linux/openmv.desktop "$stage/"
+          else
+            cp packaging/macos/Info.plist "$stage/"
+          fi
+          tar -czf "dist/openmv-${{ github.ref_name }}-${{ matrix.asset_label }}.tar.gz" -C dist "openmv-${{ matrix.asset_label }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.asset_label }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd artifacts
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "$TAG" artifacts/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "OpenMV ${TAG}" \
+              --generate-notes
+          fi

@@ -38,7 +38,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Build Release Binary
-        run: cargo build --release --bin molecular-workbench
+        run: cargo build --release --bin openmv
 
   license-audit:
     name: License & Advisory Policy

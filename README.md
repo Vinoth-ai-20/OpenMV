@@ -1,8 +1,8 @@
-# GaussView-OSS: Open-Source Molecular Workbench
+# OpenMV: Open-Source Molecular Workbench
 
 An independent, **MIT-licensed**, cross-platform molecular modelling, scientific visualization, and external computational chemistry frontend inspired by **GaussView 6** workflows, written in **Rust** (`egui` + `egui_dock` + `wgpu`).
 
-> **Strict Scope Boundary:** GaussView-OSS is a molecular workbench and graphical frontend for user-installed external engines (`g16`, `g09`, `formchk`, `cubegen`, `orca`). It intentionally **never** implements quantum chemistry computational kernels (HF, DFT, MP2, CCSD, SCF, integrals).
+> **Strict Scope Boundary:** OpenMV is a molecular workbench and graphical frontend for user-installed external engines (`openqc`, `g16`, `g09`, `formchk`, `cubegen`, `orca`). It intentionally **never** implements quantum chemistry computational kernels (HF, DFT, MP2, CCSD, SCF, integrals).
 
 ---
 
@@ -23,13 +23,13 @@ An independent, **MIT-licensed**, cross-platform molecular modelling, scientific
 cargo test --workspace
 
 # Build and launch the desktop workbench in release mode
-cargo run --release --bin molecular-workbench
+cargo run --release --bin openmv
 ```
 
 You can also pass an initial file path (`.gjf`, `.xyz`, `.pdb`, `.cif`, `.mol2`, `.sdf`, `.log`, `.log.gz`, `.fchk`, `.cub`, `.gvos`):
 
 ```bash
-cargo run --release --bin molecular-workbench -- "Sample Files/anisoles0.out"
+cargo run --release --bin openmv -- "Sample Files/anisoles0.out"
 ```
 
 ---
@@ -58,10 +58,10 @@ cargo run --release --bin molecular-workbench -- "Sample Files/anisoles0.out"
 | `project-manager` | `.gvos` JSON project serialization |
 | `molecular-renderer` | `wgpu` raycasted sphere/cylinder impostors, 3D lines & volumetric surface passes |
 | `image-export` | Offscreen `wgpu` high-DPI & 4K PNG renderer |
-| `app-shell` & `molecular-workbench` | `eframe` + `egui_dock` desktop UI & executable entrypoint |
+| `app-shell` & `openmv` | `eframe` + `egui_dock` desktop UI & executable entrypoint |
 
 ---
 
 ## Documentation Index
 
-See [FEATURE_INVENTORY.md](file:///D:/Projects/GaussView-OSS/FEATURE_INVENTORY.md), [ARCHITECTURE.md](file:///D:/Projects/GaussView-OSS/ARCHITECTURE.md), [TESTING_STRATEGY.md](file:///D:/Projects/GaussView-OSS/TESTING_STRATEGY.md), [SECURITY.md](file:///D:/Projects/GaussView-OSS/SECURITY.md), and [KNOWN_LIMITATIONS.md](file:///D:/Projects/GaussView-OSS/KNOWN_LIMITATIONS.md).
+See [FEATURE_INVENTORY.md](FEATURE_INVENTORY.md), [ARCHITECTURE.md](ARCHITECTURE.md), [TESTING_STRATEGY.md](TESTING_STRATEGY.md), [SECURITY.md](SECURITY.md), and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).

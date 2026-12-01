@@ -22,7 +22,7 @@ members = [
     "crates/molecular-renderer",
     "crates/image-export",
     "crates/app-shell",
-    "crates/molecular-workbench",
+    "crates/openmv",
 ]
 
 [workspace.package]

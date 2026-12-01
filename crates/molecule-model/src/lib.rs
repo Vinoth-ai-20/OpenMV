@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! GUI-independent molecular domain model for GaussView-OSS.
+//! GUI-independent molecular domain model for OpenMV.
 
 pub mod molecule;
 pub mod group;

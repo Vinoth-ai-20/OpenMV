@@ -729,7 +729,7 @@ pub fn render_sticky_tooltip(ctx: &egui::Context, help: &mut HelpUiState) {
         y = (screen.bottom() - 125.0).max(screen.top() + 6.0);
     }
 
-    let area_resp = egui::Area::new(egui::Id::unique("gaussview_sticky_rich_tooltip"))
+    let area_resp = egui::Area::new(egui::Id::unique("openmv_sticky_rich_tooltip"))
         .order(Order::Tooltip)
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {

@@ -1,9 +1,9 @@
 [package]
-name = "molecular-workbench"
+name = "openmv"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Desktop application binary for GaussView-OSS molecular workbench"
+description = "Desktop application binary for OpenMV open-source molecular workbench"
 
 [dependencies]
 app-shell = { path = "../app-shell" }

@@ -751,7 +751,7 @@ impl WorkbenchApp {
         } else {
             state.fit_all_cameras();
         }
-        info!("GaussView-OSS workbench initialized");
+        info!("OpenMV workbench initialized");
 
         Self { state, dock_state }
     }
@@ -956,8 +956,8 @@ impl eframe::App for WorkbenchApp {
         self.handle_shortcuts(&ctx, frame);
         menu_bar::draw_menu_bar(ui, frame, self);
 
-        // GaussView-style Bottom Status Bar
-        egui::Panel::bottom("gaussview_status_bar").show(ui, |ui| {
+        // OpenMV Bottom Status Bar
+        egui::Panel::bottom("openmv_status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let g_idx = self.state.project.active_group_index + 1;
                 let m_idx = self.state.active_group().map(|g| g.active_frame + 1).unwrap_or(1);

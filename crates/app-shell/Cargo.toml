@@ -3,7 +3,7 @@ name = "app-shell"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Dockable desktop UI shell for GaussView-OSS built on egui, egui_dock, and wgpu"
+description = "Dockable desktop UI shell for OpenMV built on egui, egui_dock, and wgpu"
 
 [dependencies]
 eframe = { workspace = true }
