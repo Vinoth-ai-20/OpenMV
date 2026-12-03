@@ -209,6 +209,7 @@ dependencies = [
  "preferences",
  "project-manager",
  "rfd",
+ "serde_json",
  "spectra-viewer",
  "structure-io",
  "tracing",

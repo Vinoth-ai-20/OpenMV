@@ -1,9 +1,8 @@
-//! GaussView-workflow complete Menu Bar (`File`, `Edit`, `Tools`, `Builder`, `View`,
-//! `Calculate`, `Results`, `Windows`, `Help`) with shortcuts and rich tooltips.
+//! OpenMV Zed-styled Header Bar (`File`..`Help` menus, live breadcrumb, Command Palette trigger, and Theme pill).
 
 use std::path::PathBuf;
 
-use egui::{Color32, RichText};
+use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use gaussian_io::{Link0Directives, write_gjf};
 use molecular_geometry::{
     SymmetryTolerance, remove_weak_bonds, reorient_principal_axes, symmetrize_molecule,
@@ -16,15 +15,39 @@ use preferences::DisplayStyle;
 use structure_io::{load_structure_file, write_xyz};
 
 use crate::calc_setup_ui::quick_launch_active_setup;
+use crate::command_palette::PaletteMode;
 use crate::editors::EditorSubTab;
 use crate::help_system::{HelpTopic, with_tip};
 use crate::spectra_ui::SpectraSubTab;
+use crate::zed_widgets::zed_breadcrumb;
 use crate::{DockTab, ToolMode, WorkbenchApp};
 
 pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut WorkbenchApp) {
     let ctx = ui.ctx().clone();
-    egui::Panel::top("top_menu_bar").show(ui, |ui| {
+    let tokens = app.state.theme_tokens.clone();
+    let header_frame = Frame::new()
+        .fill(tokens.background)
+        .stroke(Stroke::new(1.0, tokens.border))
+        .inner_margin(Margin::symmetric(8, 3));
+
+    egui::Panel::top("top_menu_bar")
+        .frame(header_frame)
+        .show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
+            Frame::new()
+                .fill(tokens.border_selected)
+                .stroke(Stroke::new(1.0, tokens.border_focused))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("OpenMV")
+                            .small()
+                            .strong()
+                            .color(tokens.text_accent),
+                    );
+                });
+            ui.add_space(2.0);
             // 1. FILE
             ui.menu_button("File", |ui| {
                 if ui.button("New Molecule Group\tCtrl+N").clicked() {
@@ -597,8 +620,84 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 }
             });
 
+            ui.separator();
+
+            // Live Zed Breadcrumb Trail: Group > Frame > Selection / File
+            let g_idx = app.state.project.active_group_index + 1;
+            let g_name = app
+                .state
+                .active_group()
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| "Group".into());
+            let m_idx = app
+                .state
+                .active_group()
+                .map(|g| g.active_frame + 1)
+                .unwrap_or(1);
+            let sel_seg = app
+                .state
+                .active_molecule()
+                .map(|mol| match mol.selection.atoms.len() {
+                    0 => format!("{} atoms", mol.atoms.len()),
+                    1 => {
+                        let a = *mol.selection.atoms.iter().next().unwrap();
+                        format!("{}{}", mol.atoms[a].kind.symbol(), a + 1)
+                    }
+                    n => format!("{n} sel"),
+                })
+                .unwrap_or_default();
+            let g_seg = format!("G{g_idx}: {g_name}");
+            let m_seg = format!("M{m_idx}");
+            let mut segs: Vec<(&str, bool)> = vec![(&g_seg, false), (&m_seg, false)];
+            if !sel_seg.is_empty() {
+                segs.push((&sel_seg, true));
+            }
+            zed_breadcrumb(ui, &tokens, &segs);
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(&app.state.status_message).small().color(Color32::LIGHT_GRAY));
+                let theme_lbl = if tokens.dark_mode {
+                    "One Dark"
+                } else {
+                    "One Light"
+                };
+                let r_theme = ui.add(
+                    egui::Button::new(RichText::new(theme_lbl).small().color(tokens.text_accent))
+                        .fill(tokens.element_bg)
+                        .stroke(Stroke::new(1.0, tokens.border_variant))
+                        .corner_radius(CornerRadius::same(4)),
+                );
+                with_tip(&r_theme, ui, HelpTopic::ViewOptions, &mut app.state.help_ui);
+                if r_theme.clicked() {
+                    app.state.toggle_theme();
+                }
+
+                let r_pal = ui.add(
+                    egui::Button::new(
+                        RichText::new("Palette  Ctrl+Shift+P")
+                            .small()
+                            .color(tokens.text),
+                    )
+                    .fill(tokens.element_bg)
+                    .stroke(Stroke::new(1.0, tokens.border_variant))
+                    .corner_radius(CornerRadius::same(4)),
+                );
+                if r_pal.clicked() {
+                    app.state.palette_ui.open_mode(PaletteMode::Commands);
+                }
+
+                let r_go = ui.add(
+                    egui::Button::new(
+                        RichText::new("Go  Ctrl+P")
+                            .small()
+                            .color(tokens.text_muted),
+                    )
+                    .fill(tokens.element_bg)
+                    .stroke(Stroke::new(1.0, tokens.border_variant))
+                    .corner_radius(CornerRadius::same(4)),
+                );
+                if r_go.clicked() {
+                    app.state.palette_ui.open_mode(PaletteMode::QuickSwitch);
+                }
             });
         });
     });

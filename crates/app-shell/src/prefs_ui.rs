@@ -1,14 +1,15 @@
-//! GaussView-style categorized Preferences panel (`Display Format`, `Building & Clean`,
-//! `External Engines`, `Calculation Schemes`), persisted to TOML.
+//! Zed-styled categorized Preferences panel (`Theme & Zed UI`, `Display Format`,
+//! `Building & Clean`, `External Engines`, `Calculation Schemes`), persisted to TOML.
 
 use egui::Ui;
-use preferences::{AppPreferences, DisplayStyle};
+use preferences::{AppPreferences, DisplayStyle, ThemeMode, UiDensity};
 
 use crate::WorkbenchState;
 use crate::calc_setup_ui::draw_calc_setup;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrefsCategory {
+    ThemeAndLayout,
     DisplayFormat,
     BuildingAndClean,
     ExternalEngines,
@@ -22,7 +23,7 @@ pub struct PrefsUiState {
 impl Default for PrefsUiState {
     fn default() -> Self {
         Self {
-            category: PrefsCategory::DisplayFormat,
+            category: PrefsCategory::ThemeAndLayout,
         }
     }
 }
@@ -32,6 +33,7 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
     ui.columns(2, |cols| {
         cols[0].strong("Categories");
         for (cat, lbl) in [
+            (PrefsCategory::ThemeAndLayout, "Theme & Zed UI"),
             (PrefsCategory::DisplayFormat, "Display Format"),
             (PrefsCategory::BuildingAndClean, "Building & Clean"),
             (PrefsCategory::ExternalEngines, "External Engines & Dirs"),
@@ -41,11 +43,14 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
         }
         cols[0].separator();
         if cols[0].button("Apply Display Prefs to Views").clicked() {
+            state.refresh_theme_tokens();
             for vp in state.viewports.values_mut() {
                 vp.options.style = state.prefs.display.default_style;
                 vp.options.show_hydrogens = state.prefs.display.show_hydrogens;
                 vp.options.show_dummy_atoms = state.prefs.display.show_dummy_atoms;
-                vp.options.background_rgb = state.prefs.display.background_rgb;
+                if !state.prefs.workspace_layout.sync_viewport_bg_with_theme {
+                    vp.options.background_rgb = state.prefs.display.background_rgb;
+                }
                 vp.options.depth_fog = state.prefs.display.depth_cue_fog;
                 vp.camera.perspective = state.prefs.display.perspective;
             }
@@ -60,10 +65,91 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
         }
         if cols[0].button("Restore Defaults").clicked() {
             state.prefs = AppPreferences::default();
+            state.refresh_theme_tokens();
             state.status_message = "Restored default preferences".into();
         }
 
         match state.prefs_ui.category {
+            PrefsCategory::ThemeAndLayout => {
+                cols[1].strong("Zed Design System & Appearance");
+                cols[1].horizontal_wrapped(|ui| {
+                    ui.label("Theme:");
+                    for (mode, lbl) in [
+                        (ThemeMode::OneDark, "One Dark"),
+                        (ThemeMode::OneLight, "One Light"),
+                        (ThemeMode::CustomJson, "Custom Zed JSON"),
+                    ] {
+                        if ui
+                            .selectable_value(
+                                &mut state.prefs.workspace_layout.theme_mode,
+                                mode,
+                                lbl,
+                            )
+                            .clicked()
+                        {
+                            state.refresh_theme_tokens();
+                        }
+                    }
+                });
+                cols[1].horizontal(|ui| {
+                    let path_lbl = state
+                        .prefs
+                        .workspace_layout
+                        .custom_theme_path
+                        .as_deref()
+                        .unwrap_or("No custom Zed .json loaded");
+                    ui.label(path_lbl);
+                    if ui.small_button("Import Zed Theme (.json)...").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Zed Theme JSON", &["json"])
+                            .pick_file()
+                    {
+                        state.prefs.workspace_layout.custom_theme_path =
+                            Some(path.to_string_lossy().into_owned());
+                        state.prefs.workspace_layout.theme_mode = ThemeMode::CustomJson;
+                        state.refresh_theme_tokens();
+                    }
+                });
+                cols[1].separator();
+                cols[1].horizontal(|ui| {
+                    ui.label("UI Density:");
+                    ui.selectable_value(
+                        &mut state.prefs.workspace_layout.density,
+                        UiDensity::Compact,
+                        "Compact",
+                    );
+                    ui.selectable_value(
+                        &mut state.prefs.workspace_layout.density,
+                        UiDensity::Comfortable,
+                        "Comfortable",
+                    );
+                });
+                if cols[1]
+                    .checkbox(
+                        &mut state.prefs.workspace_layout.sync_viewport_bg_with_theme,
+                        "Sync 3D Viewport Background with Active Theme",
+                    )
+                    .changed()
+                {
+                    state.refresh_theme_tokens();
+                }
+                cols[1].checkbox(
+                    &mut state.prefs.workspace_layout.show_floating_hud,
+                    "Show Translucent 3D Viewport HUD & Floating SmartSlide",
+                );
+                cols[1].checkbox(
+                    &mut state.prefs.workspace_layout.show_left_dock,
+                    "Show Left Builder Dock (Ctrl+B)",
+                );
+                cols[1].checkbox(
+                    &mut state.prefs.workspace_layout.show_right_dock,
+                    "Show Right Inspector Dock (Ctrl+Alt+B)",
+                );
+                cols[1].checkbox(
+                    &mut state.prefs.workspace_layout.show_bottom_dock,
+                    "Show Bottom Results Dock (Ctrl+Shift+J)",
+                );
+            }
             PrefsCategory::DisplayFormat => {
                 let d = &mut state.prefs.display;
                 cols[1].strong("Display Format Defaults");

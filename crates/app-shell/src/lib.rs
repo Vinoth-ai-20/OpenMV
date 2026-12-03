@@ -1,7 +1,8 @@
-//! Main dockable desktop workbench shell (`WorkbenchApp`) implementing GaussView 6 workflows,
-//! mouse bindings, rich hover tooltips with tutorial links, and 3D scientific/graph rendering.
+//! Main dockable desktop workbench shell (`WorkbenchApp`) styled with Zed's design system
+//! (`One Dark` / `One Light` tokens, command palette, dock rails, and floating HUD).
 
 pub mod calc_setup_ui;
+pub mod command_palette;
 pub mod editors;
 pub mod graph_3d_ui;
 pub mod help_system;
@@ -13,17 +14,20 @@ pub mod prefs_ui;
 pub mod results_views_ui;
 pub mod spectra_ui;
 pub mod surfaces_ui;
+pub mod theme;
 pub mod viewport_input;
+pub mod zed_widgets;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use calc_setup_ui::{CalcSetupUiState, draw_calc_setup};
+use command_palette::{CommandPaletteState, PaletteAction, PaletteMode, draw_command_palette};
 use editors::{EditorUiState, draw_structure_editors};
-use egui::{Color32, RichText, Sense, Ui};
-use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
-use external_engine_adapter::run_formchk;
+use egui::{Color32, Frame, Margin, RichText, Sense, Stroke, Ui};
+use egui_dock::{DockArea, DockState, TabViewer};
+use external_engine_adapter::{ComputationalEngine, OpenQcEngine, run_formchk};
 use gaussian_io::{Link0Directives, load_gjf_file, write_gjf};
 use gaussian_output_parser::{FchkData, GaussianLogData, parse_fchk_file, parse_log_file};
 use glam::{Quat, Vec3};
@@ -49,16 +53,18 @@ use molecule_builder::{
 use molecule_core::Element;
 use molecule_editor::{ReplaceMoleculeCommand, SetBondCommand, UndoHistory};
 use molecule_model::{BondOrder, ChargeModel, Molecule, MoleculeGroup};
-use preferences::{AppPreferences, DisplayStyle};
+use preferences::{AppPreferences, DisplayStyle, ThemeMode};
 use prefs_ui::{PrefsUiState, draw_preferences_panel};
 use project_manager::WorkbenchProject;
 use results_views_ui::{draw_builder_fragment_preview, draw_molecule_group_table, draw_view_file_panel};
 use spectra_ui::{SpectraUiState, draw_results_and_spectra};
 use structure_io::load_structure_file;
 use surfaces_ui::{SurfaceUiState, draw_surfaces_panel};
+use theme::ZedTokens;
 use tracing::{error, info};
 use viewport_input::handle_viewport_interaction;
 use volumetric_data::VolumetricGrid;
+use zed_widgets::{hud_card_frame, zed_pill, zed_status_dot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolMode {
@@ -149,6 +155,11 @@ pub struct WorkbenchState {
     pub prefs_ui: PrefsUiState,
     pub help_ui: HelpUiState,
     pub graph_3d_ui: Graph3DUiState,
+    pub palette_ui: CommandPaletteState,
+    pub theme_tokens: ZedTokens,
+    pub active_right_tab: DockTab,
+    pub active_bottom_tab: DockTab,
+    pub openqc_detected: bool,
     pub armed_custom_fragment: Option<FragmentTemplate>,
     pub periodic_selection: PeriodicSelection,
     pub periodic_coord: CoordinationKind,
@@ -176,9 +187,21 @@ impl Default for WorkbenchState {
 
         let cfg_path = AppPreferences::default_config_path();
         let prefs = AppPreferences::load_from_file(&cfg_path).unwrap_or_default();
+        let theme_tokens = ZedTokens::resolve(
+            prefs.workspace_layout.theme_mode,
+            prefs.workspace_layout.custom_theme_path.as_deref(),
+        );
+        let openqc_detected = matches!(
+            OpenQcEngine.probe_installation(&prefs.external_engines),
+            external_engine_adapter::EngineStatus::Available { .. }
+        );
 
         let mut vp1 = ViewportState::new(1);
-        vp1.options.background_rgb = prefs.display.background_rgb;
+        vp1.options.background_rgb = if prefs.workspace_layout.sync_viewport_bg_with_theme {
+            theme_tokens.viewport_bg_rgb
+        } else {
+            prefs.display.background_rgb
+        };
         vp1.options.style = prefs.display.default_style;
         vp1.options.show_hydrogens = prefs.display.show_hydrogens;
         vp1.options.show_dummy_atoms = prefs.display.show_dummy_atoms;
@@ -205,7 +228,7 @@ impl Default for WorkbenchState {
             selected_mode_index: None,
             animate_mode: false,
             anim_phase: 0.0,
-            status_message: "Ready (Hover any control -> F1 for Details & Tutorials)".to_string(),
+            status_message: "Ready (Ctrl+Shift+P Palette | F1 Tutorials)".to_string(),
             route_draft: "#P B3LYP/6-31G(d) Opt Freq".to_string(),
             ir_fwhm_cm1: 20.0,
             smart_slide: SmartSlideSession {
@@ -222,6 +245,11 @@ impl Default for WorkbenchState {
             prefs_ui: PrefsUiState::default(),
             help_ui: HelpUiState::default(),
             graph_3d_ui: Graph3DUiState::default(),
+            palette_ui: CommandPaletteState::default(),
+            theme_tokens,
+            active_right_tab: DockTab::CalcSetup,
+            active_bottom_tab: DockTab::ResultsAndSpectra,
+            openqc_detected,
             armed_custom_fragment: None,
             periodic_selection: PeriodicSelection::Element(6),
             periodic_coord: CoordinationKind::TetrahedralSp3,
@@ -702,6 +730,28 @@ impl WorkbenchState {
             vp.camera.fit_bounds(scene.center, scene.radius);
         }
     }
+
+    pub fn refresh_theme_tokens(&mut self) {
+        self.theme_tokens = ZedTokens::resolve(
+            self.prefs.workspace_layout.theme_mode,
+            self.prefs.workspace_layout.custom_theme_path.as_deref(),
+        );
+        if self.prefs.workspace_layout.sync_viewport_bg_with_theme {
+            self.prefs.display.background_rgb = self.theme_tokens.viewport_bg_rgb;
+            for vp in self.viewports.values_mut() {
+                vp.options.background_rgb = self.theme_tokens.viewport_bg_rgb;
+            }
+        }
+    }
+
+    pub fn toggle_theme(&mut self) {
+        self.prefs.workspace_layout.theme_mode = match self.prefs.workspace_layout.theme_mode {
+            ThemeMode::OneDark | ThemeMode::CustomJson => ThemeMode::OneLight,
+            ThemeMode::OneLight => ThemeMode::OneDark,
+        };
+        self.refresh_theme_tokens();
+        self.status_message = format!("Switched theme to {}", self.theme_tokens.name);
+    }
 }
 
 pub struct WorkbenchApp {
@@ -721,29 +771,7 @@ impl WorkbenchApp {
                 .insert(resources);
         }
 
-        let mut dock_state = DockState::new(vec![DockTab::Viewport3D(1)]);
-        let root = dock_state.main_surface_mut();
-        let [center, _right] = root.split_right(
-            NodeIndex::root(),
-            0.70,
-            vec![
-                DockTab::CalcSetup,
-                DockTab::InspectorAndGjf,
-                DockTab::StructureEditors,
-                DockTab::SurfacesAndContours,
-                DockTab::MoEditor,
-                DockTab::MoleculeGroupTable,
-                DockTab::ViewFile,
-                DockTab::Preferences,
-                DockTab::HelpTutorial,
-            ],
-        );
-        let [center, _left] = root.split_left(center, 0.24, vec![DockTab::BuilderPalette]);
-        let [_center, _bottom] = root.split_below(
-            center,
-            0.73,
-            vec![DockTab::ResultsAndSpectra, DockTab::Graph3D, DockTab::CurrentJobs],
-        );
+        let dock_state = DockState::new(vec![DockTab::Viewport3D(1)]);
 
         let mut state = WorkbenchState::default();
         if let Some(path) = initial_path {
@@ -751,7 +779,7 @@ impl WorkbenchApp {
         } else {
             state.fit_all_cameras();
         }
-        info!("OpenMV workbench initialized");
+        info!("OpenMV Zed-styled workbench initialized");
 
         Self { state, dock_state }
     }
@@ -846,13 +874,28 @@ impl WorkbenchApp {
     }
 
     pub fn focus_or_open_tab(&mut self, tab: DockTab) {
-        if let Some(loc) = self.dock_state.find_tab(&tab) {
-            self.dock_state.set_focused_node_and_surface(loc.node_path());
-            if let Ok(leaf) = self.dock_state.leaf_mut(loc.node_path()) {
-                let _ = leaf.set_active_tab(loc.tab);
+        match tab {
+            DockTab::Viewport3D(_) => {
+                if let Some(loc) = self.dock_state.find_tab(&tab) {
+                    self.dock_state.set_focused_node_and_surface(loc.node_path());
+                    if let Ok(leaf) = self.dock_state.leaf_mut(loc.node_path()) {
+                        let _ = leaf.set_active_tab(loc.tab);
+                    }
+                } else {
+                    self.dock_state.push_to_focused_leaf(tab);
+                }
             }
-        } else {
-            self.dock_state.push_to_focused_leaf(tab);
+            DockTab::BuilderPalette => {
+                self.state.prefs.workspace_layout.show_left_dock = true;
+            }
+            DockTab::ResultsAndSpectra | DockTab::Graph3D | DockTab::CurrentJobs => {
+                self.state.prefs.workspace_layout.show_bottom_dock = true;
+                self.state.active_bottom_tab = tab;
+            }
+            _ => {
+                self.state.prefs.workspace_layout.show_right_dock = true;
+                self.state.active_right_tab = tab;
+            }
         }
     }
 
@@ -902,14 +945,45 @@ impl WorkbenchApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let wants_kb = ctx.egui_wants_keyboard_input();
         ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl || i.modifiers.command;
+            if ctrl && i.modifiers.shift && i.key_pressed(egui::Key::P) {
+                if self.state.palette_ui.open
+                    && self.state.palette_ui.mode == PaletteMode::Commands
+                {
+                    self.state.palette_ui.close();
+                } else {
+                    self.state.palette_ui.open_mode(PaletteMode::Commands);
+                }
+                return;
+            }
+            if ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::P) {
+                if self.state.palette_ui.open
+                    && self.state.palette_ui.mode == PaletteMode::QuickSwitch
+                {
+                    self.state.palette_ui.close();
+                } else {
+                    self.state.palette_ui.open_mode(PaletteMode::QuickSwitch);
+                }
+                return;
+            }
             if i.key_pressed(egui::Key::F1) {
                 self.state.help_ui.open_tutorial_requested = true;
             }
-            if wants_kb {
+            if wants_kb || self.state.palette_ui.open {
                 return;
             }
-            let ctrl = i.modifiers.ctrl || i.modifiers.command;
-            if ctrl && i.key_pressed(egui::Key::O) {
+            if ctrl && i.modifiers.alt && i.key_pressed(egui::Key::B) {
+                self.state.prefs.workspace_layout.show_right_dock =
+                    !self.state.prefs.workspace_layout.show_right_dock;
+            } else if ctrl && i.key_pressed(egui::Key::B) {
+                self.state.prefs.workspace_layout.show_left_dock =
+                    !self.state.prefs.workspace_layout.show_left_dock;
+            } else if ctrl && i.modifiers.shift && i.key_pressed(egui::Key::J) {
+                self.state.prefs.workspace_layout.show_bottom_dock =
+                    !self.state.prefs.workspace_layout.show_bottom_dock;
+            } else if i.modifiers.alt && i.key_pressed(egui::Key::T) {
+                self.state.toggle_theme();
+            } else if ctrl && i.key_pressed(egui::Key::O) {
                 self.state.open_file_dialog();
             } else if ctrl && i.key_pressed(egui::Key::S) {
                 self.state.save_gjf_dialog();
@@ -940,6 +1014,129 @@ impl WorkbenchApp {
             }
         });
     }
+
+    fn execute_palette_action(&mut self, action: PaletteAction, frame: &eframe::Frame) {
+        match action {
+            PaletteAction::OpenPanel(tab) => self.focus_or_open_tab(tab),
+            PaletteAction::SwitchGroup(idx) => {
+                if idx < self.state.project.groups.len() {
+                    self.state.project.active_group_index = idx;
+                    self.state.fit_all_cameras();
+                }
+            }
+            PaletteAction::SwitchFrame(f_idx) => {
+                if let Some(grp) = self.state.active_group_mut()
+                    && f_idx < grp.frames.len()
+                {
+                    grp.active_frame = f_idx;
+                }
+            }
+            PaletteAction::OpenPath(path) => self.state.open_path(&path),
+            PaletteAction::SetToolMode(m) => self.state.tool_mode = m,
+            PaletteAction::SetDisplayStyle(s) => {
+                let pid = self.state.primary_viewport_id;
+                if let Some(vp) = self.state.viewports.get_mut(&pid) {
+                    vp.options.style = s;
+                }
+            }
+            PaletteAction::SetColorScheme(c) => {
+                let pid = self.state.primary_viewport_id;
+                if let Some(vp) = self.state.viewports.get_mut(&pid) {
+                    vp.options.color_scheme = c;
+                }
+            }
+            PaletteAction::ArmTemplate(idx) => {
+                if let Some(tpl) = self.state.templates.get(idx).cloned() {
+                    self.state.active_category = tpl.category;
+                    self.state.armed_custom_fragment = None;
+                    self.state.active_template_idx = idx;
+                    self.state.tool_mode = ToolMode::BuildFragment;
+                    self.state.prefs.workspace_layout.show_left_dock = true;
+                    self.state.status_message = format!("Armed '{}'", tpl.name);
+                }
+            }
+            PaletteAction::SelectElement(sel) => {
+                let coord = periodic_table_ui::default_coord_for(sel);
+                let tpl = periodic_table_ui::build_element_geometry_template(sel, coord);
+                self.state.active_category = FragmentCategory::ElementHybrid;
+                self.state.periodic_selection = sel;
+                self.state.periodic_coord = coord;
+                self.state.armed_custom_fragment = Some(tpl.clone());
+                self.state.tool_mode = ToolMode::BuildFragment;
+                self.state.prefs.workspace_layout.show_left_dock = true;
+                self.state.status_message = format!("Armed '{}'", tpl.name);
+            }
+            PaletteAction::ApplyCalcScheme(idx) => {
+                if let Some(sc) = self.state.prefs.schemes.get(idx).cloned() {
+                    let mut parsed = gaussian_io::GaussianJobSpec::from_route_hint(&sc.route);
+                    parsed.link0.mem = Some(sc.mem_spec);
+                    parsed.link0.nprocshared = Some(sc.nproc);
+                    self.state.calc_setup_ui.spec = parsed;
+                    self.focus_or_open_tab(DockTab::CalcSetup);
+                    self.state.status_message = format!("Selected scheme: {}", sc.name);
+                }
+            }
+            PaletteAction::ToggleTheme => self.state.toggle_theme(),
+            PaletteAction::ToggleLeftDock => {
+                self.state.prefs.workspace_layout.show_left_dock =
+                    !self.state.prefs.workspace_layout.show_left_dock;
+            }
+            PaletteAction::ToggleRightDock => {
+                self.state.prefs.workspace_layout.show_right_dock =
+                    !self.state.prefs.workspace_layout.show_right_dock;
+            }
+            PaletteAction::ToggleBottomDock => {
+                self.state.prefs.workspace_layout.show_bottom_dock =
+                    !self.state.prefs.workspace_layout.show_bottom_dock;
+            }
+            PaletteAction::ToggleFloatingHud => {
+                self.state.prefs.workspace_layout.show_floating_hud =
+                    !self.state.prefs.workspace_layout.show_floating_hud;
+            }
+            PaletteAction::NewGroup => self.state.new_molecule_group(),
+            PaletteAction::OpenFile => self.state.open_file_dialog(),
+            PaletteAction::SaveGjf => self.state.save_gjf_dialog(),
+            PaletteAction::ExportPng => self.export_png_with_frame(frame),
+            PaletteAction::Undo => self.state.undo_active(),
+            PaletteAction::Redo => self.state.redo_active(),
+            PaletteAction::FitCameras => self.state.fit_all_cameras(),
+            PaletteAction::SpawnView => self.spawn_new_viewport(),
+            PaletteAction::TileViews => self.tile_viewports(),
+            PaletteAction::CloseExtraViews => self.close_extra_viewports(),
+            PaletteAction::AddValenceH => self.state.add_valence_active(),
+            PaletteAction::CleanGeometry => self.state.clean_active(),
+            PaletteAction::Rebond => self.state.rebond_active(),
+            PaletteAction::Symmetrize => {
+                if let Some(mut next) = self.state.active_molecule().cloned() {
+                    let pg = symmetrize_molecule(&mut next, SymmetryTolerance::Loose);
+                    self.state
+                        .apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
+                }
+            }
+            PaletteAction::Reorient => {
+                if let Some(mut next) = self.state.active_molecule().cloned() {
+                    reorient_principal_axes(&mut next);
+                    self.state
+                        .apply_molecule_edit("Reorient Principal Axes", next);
+                }
+            }
+            PaletteAction::InvertAtoms => {
+                if let Some(mut next) = self.state.active_molecule().cloned() {
+                    let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
+                    invert_atoms(&mut next, &sel);
+                    self.state.apply_molecule_edit("Invert Coordinates", next);
+                }
+            }
+            PaletteAction::NewmanProjection => self.state.align_newman_projection(),
+            PaletteAction::QuickLaunchJob => {
+                calc_setup_ui::quick_launch_active_setup(&mut self.state);
+            }
+            PaletteAction::OpenSpectraSubTab(sub) => {
+                self.state.spectra_ui.subtab = sub;
+                self.focus_or_open_tab(DockTab::ResultsAndSpectra);
+            }
+        }
+    }
 }
 
 impl eframe::App for WorkbenchApp {
@@ -953,62 +1150,319 @@ impl eframe::App for WorkbenchApp {
             self.state.anim_phase += ctx.input(|i| i.stable_dt).min(0.05) * 6.0;
             ctx.request_repaint();
         }
+
+        let tokens = self.state.theme_tokens.clone();
+        tokens.apply_egui_visuals(&ctx, self.state.prefs.workspace_layout.density);
+
         self.handle_shortcuts(&ctx, frame);
         menu_bar::draw_menu_bar(ui, frame, self);
 
-        // OpenMV Bottom Status Bar
-        egui::Panel::bottom("openmv_status_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let g_idx = self.state.project.active_group_index + 1;
-                let m_idx = self.state.active_group().map(|g| g.active_frame + 1).unwrap_or(1);
-                if let Some(mol) = self.state.active_molecule() {
-                    let charge_desc = match mol.charge {
-                        0 => "neutral".into(),
-                        c if c > 0 => format!("+{c}"),
-                        c => format!("{c}"),
+        // 1. Quiet Zed Bottom Status Bar (24px telemetry & dock quick toggles)
+        let status_frame = Frame::new()
+            .fill(tokens.background)
+            .stroke(Stroke::new(1.0, tokens.border))
+            .inner_margin(Margin::symmetric(8, 3));
+        egui::Panel::bottom("openmv_status_bar")
+            .frame(status_frame)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let l_open = self.state.prefs.workspace_layout.show_left_dock;
+                    if zed_pill(ui, &tokens, l_open, "Builder", None)
+                        .on_hover_text("Toggle Left Builder Dock (Ctrl+B)")
+                        .clicked()
+                    {
+                        self.state.prefs.workspace_layout.show_left_dock = !l_open;
+                    }
+                    let b_open = self.state.prefs.workspace_layout.show_bottom_dock;
+                    if zed_pill(ui, &tokens, b_open, "Results", None)
+                        .on_hover_text("Toggle Bottom Results Dock (Ctrl+Shift+J)")
+                        .clicked()
+                    {
+                        self.state.prefs.workspace_layout.show_bottom_dock = !b_open;
+                    }
+                    let r_open = self.state.prefs.workspace_layout.show_right_dock;
+                    if zed_pill(ui, &tokens, r_open, "Inspector", None)
+                        .on_hover_text("Toggle Right Inspector Dock (Ctrl+Alt+B)")
+                        .clicked()
+                    {
+                        self.state.prefs.workspace_layout.show_right_dock = !r_open;
+                    }
+                    ui.separator();
+
+                    let g_idx = self.state.project.active_group_index + 1;
+                    let m_idx = self
+                        .state
+                        .active_group()
+                        .map(|g| g.active_frame + 1)
+                        .unwrap_or(1);
+                    if let Some(mol) = self.state.active_molecule() {
+                        let charge_desc = match mol.charge {
+                            0 => "neutral".into(),
+                            c if c > 0 => format!("+{c}"),
+                            c => format!("{c}"),
+                        };
+                        let mult_desc = match mol.multiplicity {
+                            1 => "singlet",
+                            2 => "doublet",
+                            3 => "triplet",
+                            4 => "quartet",
+                            _ => "multiplet",
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "G{g_idx}:M{m_idx} · {} atoms · {} e⁻ · {charge_desc} · {mult_desc}",
+                                mol.atoms.len(),
+                                mol.electron_count()
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                        );
+                    }
+
+                    ui.separator();
+                    let (eng_label, eng_color) = if self.state.job_manager.has_running_jobs() {
+                        ("Job Running", tokens.status_warning)
+                    } else if self.state.openqc_detected
+                        || self.state.prefs.external_engines.openqc_executable.is_some()
+                    {
+                        ("OpenQC Ready", tokens.status_success)
+                    } else if self.state.prefs.external_engines.gaussian_executable.is_some() {
+                        ("Gaussian Ready", tokens.status_success)
+                    } else if self.state.prefs.external_engines.orca_executable.is_some() {
+                        ("ORCA Ready", tokens.status_success)
+                    } else {
+                        ("Viewer Mode", tokens.text_placeholder)
                     };
-                    let mult_desc = match mol.multiplicity {
-                        1 => "singlet",
-                        2 => "doublet",
-                        3 => "triplet",
-                        4 => "quartet",
-                        _ => "multiplet",
-                    };
-                    ui.label(
-                        RichText::new(format!(
-                            "G{g_idx}:M{m_idx} | {} atoms, {} electrons, {charge_desc}, {mult_desc}",
-                            mol.atoms.len(),
-                            mol.electron_count()
-                        ))
-                        .small(),
-                    );
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mode_label = match self.state.tool_mode {
-                        ToolMode::ViewOrbit => "View (LMB: Rotate | RMB: Zoom/Z-Roll | MMB/Shift+LMB: Pan | Alt+Drag: Move Sel)",
-                        ToolMode::SelectClick => "Select Click (Click: Toggle | Dbl-Click: Fragment | Alt+Drag: Move)",
-                        ToolMode::SelectRubberband => "Rubberband Select (Drag Box: Select | Shift: Add | Ctrl: Remove)",
-                        ToolMode::SelectBrush => "Brush Select (Drag Paint: Select | Ctrl: Erase)",
-                        ToolMode::Inquire => "Inquire Geometry (Click 2..4 Atoms)",
-                        ToolMode::BuildFragment => "Build Fragment (Click Atom: Graft | Click Space: Place | RMB: Zoom/Roll)",
-                    };
-                    ui.label(RichText::new(mode_label).small().color(Color32::from_rgb(175, 210, 250)));
+                    if zed_status_dot(ui, &tokens, eng_color, eng_label).clicked() {
+                        self.focus_or_open_tab(DockTab::CurrentJobs);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mode_pill = match self.state.tool_mode {
+                            ToolMode::ViewOrbit => "Mode: Orbit",
+                            ToolMode::SelectClick => "Mode: Select",
+                            ToolMode::SelectRubberband => "Mode: Box Select",
+                            ToolMode::SelectBrush => "Mode: Brush",
+                            ToolMode::Inquire => "Mode: Inquire",
+                            ToolMode::BuildFragment => "Mode: Build",
+                        };
+                        ui.label(
+                            RichText::new(mode_pill)
+                                .monospace()
+                                .size(11.0)
+                                .color(tokens.text_accent),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(&self.state.status_message)
+                                .size(11.0)
+                                .color(tokens.text_muted),
+                        );
+                    });
                 });
             });
-        });
 
         let mut requested_tab: Option<DockTab> = None;
-        egui::CentralPanel::default().show(ui, |ui| {
-            let mut viewer = WorkbenchTabViewer {
-                state: &mut self.state,
-                requested_tab: &mut requested_tab,
-            };
-            DockArea::new(&mut self.dock_state)
-                .style(Style::from_egui(ui.style().as_ref()))
-                .show_inside(ui, &mut viewer);
-        });
 
-        render_sticky_tooltip(&ctx, &mut self.state.help_ui);
+        // 2. Slim Zed Left Dock Rail (32px)
+        let rail_frame = Frame::new()
+            .fill(tokens.background)
+            .stroke(Stroke::new(1.0, tokens.border))
+            .inner_margin(Margin::symmetric(3, 6));
+        egui::Panel::left("zed_left_rail")
+            .resizable(false)
+            .default_size(34.0)
+            .frame(rail_frame)
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let b_act = self.state.prefs.workspace_layout.show_left_dock;
+                    if zed_pill(ui, &tokens, b_act, "Bld", None)
+                        .on_hover_text("Toggle Builder & Periodic Table (Ctrl+B)")
+                        .clicked()
+                    {
+                        self.state.prefs.workspace_layout.show_left_dock = !b_act;
+                    }
+                    let bt_act = self.state.prefs.workspace_layout.show_bottom_dock;
+                    if zed_pill(ui, &tokens, bt_act, "Res", None)
+                        .on_hover_text("Toggle Bottom Results / 3D Graph Dock (Ctrl+Shift+J)")
+                        .clicked()
+                    {
+                        self.state.prefs.workspace_layout.show_bottom_dock = !bt_act;
+                    }
+                    if zed_pill(ui, &tokens, self.state.palette_ui.open, ">_", None)
+                        .on_hover_text("Command Palette (Ctrl+Shift+P)")
+                        .clicked()
+                    {
+                        self.state.palette_ui.open_mode(PaletteMode::Commands);
+                    }
+                });
+            });
+
+        // 3. Slim Zed Right Dock Rail (36px)
+        egui::Panel::right("zed_right_rail")
+            .resizable(false)
+            .default_size(38.0)
+            .frame(rail_frame)
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    for (tab, short_lbl, tip) in [
+                        (DockTab::CalcSetup, "Calc", "Calculation Setup (Ctrl+G)"),
+                        (DockTab::InspectorAndGjf, "Info", "Summary & .gjf Deck"),
+                        (DockTab::StructureEditors, "Edit", "Z-Matrix / Redundant / PBC Editors"),
+                        (DockTab::SurfacesAndContours, "Surf", "Surfaces & 2D Contours"),
+                        (DockTab::MoEditor, "MO", "Molecular Orbital Diagram"),
+                        (DockTab::MoleculeGroupTable, "Tbl", "Molecule Group Table"),
+                        (DockTab::ViewFile, "File", "View / Edit Active File"),
+                        (DockTab::Preferences, "Pref", "Preferences & Themes (Ctrl+D)"),
+                        (DockTab::HelpTutorial, "?", "Tutorials & Reference (F1)"),
+                    ] {
+                        let active = self.state.prefs.workspace_layout.show_right_dock
+                            && self.state.active_right_tab == tab;
+                        if zed_pill(ui, &tokens, active, short_lbl, None)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            if active {
+                                self.state.prefs.workspace_layout.show_right_dock = false;
+                            } else {
+                                self.state.prefs.workspace_layout.show_right_dock = true;
+                                self.state.active_right_tab = tab;
+                            }
+                        }
+                    }
+                });
+            });
+
+        let panel_frame = Frame::new()
+            .fill(tokens.panel_bg)
+            .stroke(Stroke::new(1.0, tokens.border))
+            .inner_margin(Margin::same(8));
+
+        // 4. Collapsible Left Zed Dock Drawer (Builder & Groups)
+        if self.state.prefs.workspace_layout.show_left_dock {
+            egui::Panel::left("zed_left_dock")
+                .resizable(true)
+                .default_size(315.0)
+                .min_size(240.0)
+                .frame(panel_frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("BUILDER & GROUPS")
+                                .size(11.0)
+                                .strong()
+                                .color(tokens.text_muted),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Hide Left Dock (Ctrl+B)").clicked()
+                            {
+                                self.state.prefs.workspace_layout.show_left_dock = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        draw_builder_panel(&mut self.state, ui);
+                    });
+                });
+        }
+
+        // 5. Collapsible Right Zed Dock Drawer
+        if self.state.prefs.workspace_layout.show_right_dock {
+            egui::Panel::right("zed_right_dock")
+                .resizable(true)
+                .default_size(400.0)
+                .min_size(280.0)
+                .frame(panel_frame)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (tab, lbl) in [
+                            (DockTab::CalcSetup, "Calc"),
+                            (DockTab::InspectorAndGjf, "Inspector"),
+                            (DockTab::StructureEditors, "Editors"),
+                            (DockTab::SurfacesAndContours, "Surfaces"),
+                            (DockTab::MoEditor, "MO"),
+                            (DockTab::MoleculeGroupTable, "Table"),
+                            (DockTab::ViewFile, "File"),
+                            (DockTab::Preferences, "Prefs"),
+                            (DockTab::HelpTutorial, "Help"),
+                        ] {
+                            let active = self.state.active_right_tab == tab;
+                            if zed_pill(ui, &tokens, active, lbl, None).clicked() {
+                                self.state.active_right_tab = tab;
+                            }
+                        }
+                        if ui.small_button("×").on_hover_text("Hide Right Dock (Ctrl+Alt+B)").clicked()
+                        {
+                            self.state.prefs.workspace_layout.show_right_dock = false;
+                        }
+                    });
+                    ui.separator();
+                    let rtab = self.state.active_right_tab;
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        draw_non_viewport_tab(&mut self.state, rtab, ui);
+                    });
+                });
+        }
+
+        // 6. Collapsible Bottom Zed Dock Drawer
+        if self.state.prefs.workspace_layout.show_bottom_dock {
+            egui::Panel::bottom("zed_bottom_dock")
+                .resizable(true)
+                .default_size(235.0)
+                .min_size(140.0)
+                .frame(panel_frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (tab, lbl) in [
+                            (DockTab::ResultsAndSpectra, "Results & Spectra"),
+                            (DockTab::Graph3D, "3D Results Graph"),
+                            (DockTab::CurrentJobs, "Jobs & Engines"),
+                        ] {
+                            let active = self.state.active_bottom_tab == tab;
+                            if zed_pill(ui, &tokens, active, lbl, None).clicked() {
+                                self.state.active_bottom_tab = tab;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Hide Bottom Dock (Ctrl+Shift+J)").clicked()
+                            {
+                                self.state.prefs.workspace_layout.show_bottom_dock = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    let btab = self.state.active_bottom_tab;
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        draw_non_viewport_tab(&mut self.state, btab, ui);
+                    });
+                });
+        }
+
+        // 7. Central 3D Workspace Area (`DockArea` for Viewports)
+        let center_frame = Frame::new()
+            .fill(tokens.tab_active_bg)
+            .inner_margin(Margin::ZERO);
+        egui::CentralPanel::default()
+            .frame(center_frame)
+            .show(ui, |ui| {
+                let dock_style = tokens.egui_dock_style(ui.style().as_ref());
+                let mut viewer = WorkbenchTabViewer {
+                    state: &mut self.state,
+                    requested_tab: &mut requested_tab,
+                };
+                DockArea::new(&mut self.dock_state)
+                    .style(dock_style)
+                    .show_inside(ui, &mut viewer);
+            });
+
+        // 8. Command Palette & Rich Sticky Tooltips
+        if let Some(action) = draw_command_palette(&ctx, &mut self.state, &tokens) {
+            self.execute_palette_action(action, frame);
+        }
+
+        render_sticky_tooltip(&ctx, &mut self.state.help_ui, &tokens);
         if self.state.help_ui.open_tutorial_requested {
             self.state.help_ui.open_tutorial_requested = false;
             requested_tab = Some(DockTab::HelpTutorial);
@@ -1071,26 +1525,34 @@ impl TabViewer for WorkbenchTabViewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
-        match tab {
-            DockTab::Viewport3D(id) => self.draw_viewport(ui, *id),
-            DockTab::BuilderPalette => self.draw_builder(ui),
-            DockTab::StructureEditors => {
-                let mut editor_ui = std::mem::take(&mut self.state.editor_ui);
-                draw_structure_editors(ui, self.state, &mut editor_ui);
-                self.state.editor_ui = editor_ui;
-            }
-            DockTab::SurfacesAndContours => draw_surfaces_panel(ui, self.state),
-            DockTab::MoEditor => draw_mo_editor(ui, self.state),
-            DockTab::CalcSetup => draw_calc_setup(ui, self.state),
-            DockTab::CurrentJobs => draw_current_jobs_and_prefs(ui, self.state),
-            DockTab::InspectorAndGjf => self.draw_inspector(ui),
-            DockTab::ResultsAndSpectra => draw_results_and_spectra(ui, self.state),
-            DockTab::Graph3D => draw_3d_results_graph(ui, self.state),
-            DockTab::MoleculeGroupTable => draw_molecule_group_table(ui, self.state),
-            DockTab::ViewFile => draw_view_file_panel(ui, self.state),
-            DockTab::Preferences => draw_preferences_panel(ui, self.state),
-            DockTab::HelpTutorial => draw_help_tutorial_panel(ui, &mut self.state.help_ui),
+        if let DockTab::Viewport3D(id) = *tab {
+            self.draw_viewport(ui, id);
+        } else {
+            draw_non_viewport_tab(self.state, *tab, ui);
         }
+    }
+}
+
+fn draw_non_viewport_tab(state: &mut WorkbenchState, tab: DockTab, ui: &mut Ui) {
+    match tab {
+        DockTab::Viewport3D(_) => {}
+        DockTab::BuilderPalette => draw_builder_panel(state, ui),
+        DockTab::StructureEditors => {
+            let mut editor_ui = std::mem::take(&mut state.editor_ui);
+            draw_structure_editors(ui, state, &mut editor_ui);
+            state.editor_ui = editor_ui;
+        }
+        DockTab::SurfacesAndContours => draw_surfaces_panel(ui, state),
+        DockTab::MoEditor => draw_mo_editor(ui, state),
+        DockTab::CalcSetup => draw_calc_setup(ui, state),
+        DockTab::CurrentJobs => draw_current_jobs_and_prefs(ui, state),
+        DockTab::InspectorAndGjf => draw_inspector_panel(state, ui),
+        DockTab::ResultsAndSpectra => draw_results_and_spectra(ui, state),
+        DockTab::Graph3D => draw_3d_results_graph(ui, state),
+        DockTab::MoleculeGroupTable => draw_molecule_group_table(ui, state),
+        DockTab::ViewFile => draw_view_file_panel(ui, state),
+        DockTab::Preferences => draw_preferences_panel(ui, state),
+        DockTab::HelpTutorial => draw_help_tutorial_panel(ui, &mut state.help_ui),
     }
 }
 
@@ -1099,98 +1561,108 @@ impl WorkbenchTabViewer<'_> {
         self.state.primary_viewport_id = view_id;
         self.state.viewports.entry(view_id).or_insert_with(|| ViewportState::new(view_id));
         let mut vp = self.state.viewports.get(&view_id).unwrap().clone();
+        let tokens = self.state.theme_tokens.clone();
 
-        ui.horizontal_wrapped(|ui| {
-            for (mode, lbl, topic) in [
-                (ToolMode::ViewOrbit, "Orbit", HelpTopic::MouseNavigation),
-                (ToolMode::SelectClick, "Select", HelpTopic::ToolSelectClick),
-                (ToolMode::SelectRubberband, "Box", HelpTopic::ToolSelectRubberband),
-                (ToolMode::SelectBrush, "Brush", HelpTopic::ToolSelectBrush),
-                (ToolMode::Inquire, "Inquire", HelpTopic::ToolInquire),
-                (ToolMode::BuildFragment, "Build", HelpTopic::ToolBuildFragment),
-            ] {
-                let r = ui.selectable_value(&mut self.state.tool_mode, mode, lbl);
-                with_tip(&r, ui, topic, &mut self.state.help_ui);
-            }
-            ui.separator();
+        // Compact Zed Viewport Toolbar Strip
+        Frame::new()
+            .fill(tokens.toolbar_bg)
+            .stroke(Stroke::new(1.0, tokens.border_variant))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (mode, lbl, topic) in [
+                        (ToolMode::ViewOrbit, "Orbit", HelpTopic::MouseNavigation),
+                        (ToolMode::SelectClick, "Select", HelpTopic::ToolSelectClick),
+                        (ToolMode::SelectRubberband, "Box", HelpTopic::ToolSelectRubberband),
+                        (ToolMode::SelectBrush, "Brush", HelpTopic::ToolSelectBrush),
+                        (ToolMode::Inquire, "Inquire", HelpTopic::ToolInquire),
+                        (ToolMode::BuildFragment, "Build", HelpTopic::ToolBuildFragment),
+                    ] {
+                        let r = zed_pill(ui, &tokens, self.state.tool_mode == mode, lbl, None);
+                        with_tip(&r, ui, topic, &mut self.state.help_ui);
+                        if r.clicked() {
+                            self.state.tool_mode = mode;
+                        }
+                    }
+                    ui.separator();
 
-            let style_resp = egui::ComboBox::from_id_salt(("style_combo", view_id))
-                .selected_text(format!("{:?}", vp.options.style))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut vp.options.style, DisplayStyle::BallAndStick, "Ball & Stick");
-                    ui.selectable_value(&mut vp.options.style, DisplayStyle::SpaceFill, "Space-Fill (CPK)");
-                    ui.selectable_value(&mut vp.options.style, DisplayStyle::Tube, "Tube");
-                    ui.selectable_value(&mut vp.options.style, DisplayStyle::Wireframe, "Wireframe");
-                    ui.selectable_value(&mut vp.options.style, DisplayStyle::OniomMixed, "ONIOM Mixed");
+                    let style_resp = egui::ComboBox::from_id_salt(("style_combo", view_id))
+                        .selected_text(format!("{:?}", vp.options.style))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut vp.options.style, DisplayStyle::BallAndStick, "Ball & Stick");
+                            ui.selectable_value(&mut vp.options.style, DisplayStyle::SpaceFill, "Space-Fill (CPK)");
+                            ui.selectable_value(&mut vp.options.style, DisplayStyle::Tube, "Tube");
+                            ui.selectable_value(&mut vp.options.style, DisplayStyle::Wireframe, "Wireframe");
+                            ui.selectable_value(&mut vp.options.style, DisplayStyle::OniomMixed, "ONIOM Mixed");
+                        });
+                    with_tip(&style_resp.response, ui, HelpTopic::DisplayStyle, &mut self.state.help_ui);
+
+                    let color_resp = egui::ComboBox::from_id_salt(("color_combo", view_id))
+                        .selected_text(match vp.options.color_scheme {
+                            ColorScheme::ElementCpk => "CPK",
+                            ColorScheme::PartialCharge(_) => "Charge",
+                            ColorScheme::OniomLayer => "ONIOM",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut vp.options.color_scheme, ColorScheme::ElementCpk, "Element CPK");
+                            ui.selectable_value(&mut vp.options.color_scheme, ColorScheme::PartialCharge(ChargeModel::Mulliken), "Partial Charge");
+                            ui.selectable_value(&mut vp.options.color_scheme, ColorScheme::OniomLayer, "ONIOM Layer");
+                        });
+                    with_tip(&color_resp.response, ui, HelpTopic::ColorScheme, &mut self.state.help_ui);
+
+                    let lbl_resp = egui::ComboBox::from_id_salt(("label_combo", view_id))
+                        .selected_text(format!("Labels: {:?}", vp.options.label_mode))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::None, "None");
+                            ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::Symbol, "Element");
+                            ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::Index, "Index");
+                            ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::SymbolAndIndex, "El+Idx");
+                            ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::PartialCharge, "Charge");
+                        });
+                    with_tip(&lbl_resp.response, ui, HelpTopic::AtomLabels, &mut self.state.help_ui);
+
+                    let disp_resp = ui.menu_button("Display", |ui| {
+                        ui.checkbox(&mut vp.options.show_hydrogens, "Show Hydrogens");
+                        ui.checkbox(&mut vp.options.show_dummy_atoms, "Show Dummy / Tv");
+                        ui.checkbox(&mut vp.options.show_bond_lengths, "Show Bond Lengths");
+                        ui.checkbox(&mut self.state.show_stereochemistry, "Show Stereochemistry (R/S)");
+                        ui.checkbox(&mut vp.options.show_unit_cell, "Show PBC Unit Cell");
+                        ui.checkbox(&mut vp.options.show_dipole_vector, "Show Dipole Vector");
+                        ui.checkbox(&mut vp.options.show_displacement_vectors, "Show Vib Vectors");
+                        ui.separator();
+                        ui.checkbox(&mut vp.camera.perspective, "Perspective Projection");
+                        ui.checkbox(&mut vp.linked, "Link Camera Across Views");
+                        ui.checkbox(&mut self.state.prefs.workspace_layout.show_floating_hud, "Show Floating HUD");
+                        ui.checkbox(&mut vp.options.depth_fog, "Depth Cueing (Fog)");
+                        if vp.options.depth_fog {
+                            ui.add(egui::Slider::new(&mut vp.options.fog_density, 0.05..=2.0).text("Fog"));
+                        }
+                        ui.checkbox(&mut vp.options.clip_enabled, "Slab Clipping");
+                        if vp.options.clip_enabled {
+                            ui.add(egui::Slider::new(&mut vp.options.clip_near, 0.1..=40.0).text("Near Z"));
+                            ui.add(egui::Slider::new(&mut vp.options.clip_far, 1.0..=120.0).text("Far Z"));
+                        }
+                    });
+                    with_tip(&disp_resp.response, ui, HelpTopic::ViewOptions, &mut self.state.help_ui);
+
+                    let r_fit = zed_pill(ui, &tokens, false, "Fit", None);
+                    with_tip(&r_fit, ui, HelpTopic::MouseNavigation, &mut self.state.help_ui);
+                    if r_fit.clicked() && let Some(mol) = self.state.active_molecule() {
+                        let s = RenderScene::from_options(mol, &vp.options, None, None, None);
+                        vp.camera.fit_bounds(s.center, s.radius);
+                    }
+                    let r_cln = zed_pill(ui, &tokens, false, "Clean", None);
+                    with_tip(&r_cln, ui, HelpTopic::CleanStructure, &mut self.state.help_ui);
+                    if r_cln.clicked() {
+                        self.state.clean_active();
+                    }
+                    let r_ah = zed_pill(ui, &tokens, false, "+H", None);
+                    with_tip(&r_ah, ui, HelpTopic::AddValence, &mut self.state.help_ui);
+                    if r_ah.clicked() {
+                        self.state.add_valence_active();
+                    }
                 });
-            with_tip(&style_resp.response, ui, HelpTopic::DisplayStyle, &mut self.state.help_ui);
-
-            let color_resp = egui::ComboBox::from_id_salt(("color_combo", view_id))
-                .selected_text(match vp.options.color_scheme {
-                    ColorScheme::ElementCpk => "Color: CPK",
-                    ColorScheme::PartialCharge(_) => "Color: Charge",
-                    ColorScheme::OniomLayer => "Color: ONIOM",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut vp.options.color_scheme, ColorScheme::ElementCpk, "Element CPK");
-                    ui.selectable_value(&mut vp.options.color_scheme, ColorScheme::PartialCharge(ChargeModel::Mulliken), "Partial Charge");
-                    ui.selectable_value(&mut vp.options.color_scheme, ColorScheme::OniomLayer, "ONIOM Layer");
-                });
-            with_tip(&color_resp.response, ui, HelpTopic::ColorScheme, &mut self.state.help_ui);
-
-            let lbl_resp = egui::ComboBox::from_id_salt(("label_combo", view_id))
-                .selected_text(format!("Labels: {:?}", vp.options.label_mode))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::None, "None");
-                    ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::Symbol, "Element");
-                    ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::Index, "Index");
-                    ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::SymbolAndIndex, "El+Idx");
-                    ui.selectable_value(&mut vp.options.label_mode, AtomLabelMode::PartialCharge, "Charge");
-                });
-            with_tip(&lbl_resp.response, ui, HelpTopic::AtomLabels, &mut self.state.help_ui);
-
-            let disp_resp = ui.menu_button("Display", |ui| {
-                ui.checkbox(&mut vp.options.show_hydrogens, "Show Hydrogens");
-                ui.checkbox(&mut vp.options.show_dummy_atoms, "Show Dummy / Tv");
-                ui.checkbox(&mut vp.options.show_bond_lengths, "Show Bond Lengths");
-                ui.checkbox(&mut self.state.show_stereochemistry, "Show Stereochemistry (R/S)");
-                ui.checkbox(&mut vp.options.show_unit_cell, "Show PBC Unit Cell");
-                ui.checkbox(&mut vp.options.show_dipole_vector, "Show Dipole Vector");
-                ui.checkbox(&mut vp.options.show_displacement_vectors, "Show Vib Vectors");
-                ui.separator();
-                ui.checkbox(&mut vp.camera.perspective, "Perspective Projection");
-                ui.checkbox(&mut vp.linked, "Link Camera Across Views");
-                ui.checkbox(&mut vp.options.depth_fog, "Depth Cueing (Fog)");
-                if vp.options.depth_fog {
-                    ui.add(egui::Slider::new(&mut vp.options.fog_density, 0.05..=2.0).text("Fog"));
-                }
-                ui.checkbox(&mut vp.options.clip_enabled, "Slab Clipping");
-                if vp.options.clip_enabled {
-                    ui.add(egui::Slider::new(&mut vp.options.clip_near, 0.1..=40.0).text("Near Z"));
-                    ui.add(egui::Slider::new(&mut vp.options.clip_far, 1.0..=120.0).text("Far Z"));
-                }
             });
-            with_tip(&disp_resp.response, ui, HelpTopic::ViewOptions, &mut self.state.help_ui);
-
-            let r_fit = ui.button("Center");
-            with_tip(&r_fit, ui, HelpTopic::MouseNavigation, &mut self.state.help_ui);
-            if r_fit.clicked() && let Some(mol) = self.state.active_molecule() {
-                let s = RenderScene::from_options(mol, &vp.options, None, None, None);
-                vp.camera.fit_bounds(s.center, s.radius);
-            }
-            let r_cln = ui.button("Clean");
-            with_tip(&r_cln, ui, HelpTopic::CleanStructure, &mut self.state.help_ui);
-            if r_cln.clicked() {
-                self.state.clean_active();
-            }
-            let r_ah = ui.button("+H");
-            with_tip(&r_ah, ui, HelpTopic::AddValence, &mut self.state.help_ui);
-            if r_ah.clicked() {
-                self.state.add_valence_active();
-            }
-        });
-
-        self.draw_smart_slide_bar(ui);
 
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
@@ -1328,381 +1800,414 @@ impl WorkbenchTabViewer<'_> {
                 );
             }
 
-            // Inquire / Selection HUD readout
-            let sel: Vec<usize> = mol.selection.atoms.iter().copied().collect();
-            let readout = match sel.as_slice() {
-                [a] => format!(
-                    "Atom {}: {} ({:.3}, {:.3}, {:.3}) Å",
-                    a + 1,
-                    mol.atoms[*a].kind.symbol(),
-                    mol.atoms[*a].position[0],
-                    mol.atoms[*a].position[1],
-                    mol.atoms[*a].position[2]
-                ),
-                [a, b] => format!(
-                    "Bond ({}-{}): {:.4} Å",
-                    a + 1,
-                    b + 1,
-                    distance(mol.atoms[*a].position, mol.atoms[*b].position)
-                ),
-                [a, b, c] => format!(
-                    "Angle ({}-{}-{}): {:.2}°",
-                    a + 1,
-                    b + 1,
-                    c + 1,
-                    angle_deg(mol.atoms[*a].position, mol.atoms[*b].position, mol.atoms[*c].position)
+            if self.state.prefs.workspace_layout.show_floating_hud {
+                // Bottom-left translucent Zed Selection / Inquire Telemetry HUD
+                let sel: Vec<usize> = mol.selection.atoms.iter().copied().collect();
+                let readout = match sel.as_slice() {
+                    [a] => format!(
+                        "Atom {}: {} ({:.3}, {:.3}, {:.3}) Å",
+                        a + 1,
+                        mol.atoms[*a].kind.symbol(),
+                        mol.atoms[*a].position[0],
+                        mol.atoms[*a].position[1],
+                        mol.atoms[*a].position[2]
+                    ),
+                    [a, b] => format!(
+                        "Bond ({}-{}): {:.4} Å",
+                        a + 1,
+                        b + 1,
+                        distance(mol.atoms[*a].position, mol.atoms[*b].position)
+                    ),
+                    [a, b, c] => format!(
+                        "Angle ({}-{}-{}): {:.2}°",
+                        a + 1,
+                        b + 1,
+                        c + 1,
+                        angle_deg(mol.atoms[*a].position, mol.atoms[*b].position, mol.atoms[*c].position)
+                            .unwrap_or(0.0)
+                    ),
+                    [a, b, c, d] => format!(
+                        "Dihedral ({}-{}-{}-{}): {:.2}°",
+                        a + 1,
+                        b + 1,
+                        c + 1,
+                        d + 1,
+                        dihedral_deg(
+                            mol.atoms[*a].position,
+                            mol.atoms[*b].position,
+                            mol.atoms[*c].position,
+                            mol.atoms[*d].position
+                        )
                         .unwrap_or(0.0)
-                ),
-                [a, b, c, d] => format!(
-                    "Dihedral ({}-{}-{}-{}): {:.2}°",
-                    a + 1,
-                    b + 1,
-                    c + 1,
-                    d + 1,
-                    dihedral_deg(
-                        mol.atoms[*a].position,
-                        mol.atoms[*b].position,
-                        mol.atoms[*c].position,
-                        mol.atoms[*d].position
-                    )
-                    .unwrap_or(0.0)
-                ),
-                [] => format!("{} atoms, {} bonds", mol.atoms.len(), mol.bonds.len()),
-                many => format!("{} atoms selected", many.len()),
-            };
-            ui.painter().text(
-                rect.left_bottom() + egui::vec2(10.0, -10.0),
-                egui::Align2::LEFT_BOTTOM,
-                readout,
-                egui::FontId::monospace(12.0),
-                Color32::from_gray(225),
-            );
-        }
-    }
+                    ),
+                    [] => format!("{} atoms · {} bonds", mol.atoms.len(), mol.bonds.len()),
+                    many => format!("{} atoms selected", many.len()),
+                };
 
-    fn draw_smart_slide_bar(&mut self, ui: &mut Ui) {
-        let Some(mol_snapshot) = self.state.active_molecule().cloned() else {
-            return;
-        };
-        let sel: Vec<usize> = mol_snapshot.selection.atoms.iter().copied().collect();
-        if !(2..=4).contains(&sel.len()) {
-            self.state.smart_slide.dragging_snapshot = None;
-            return;
-        }
+                egui::Area::new(egui::Id::unique(("vp_hud_telemetry", view_id)))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(rect.left_bottom() + egui::vec2(10.0, -34.0))
+                    .show(ui.ctx(), |ui| {
+                        hud_card_frame(&tokens).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(readout)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(tokens.text),
+                            );
+                        });
+                    });
 
-        let current_val = match sel.as_slice() {
-            [a, b] => distance(mol_snapshot.atoms[*a].position, mol_snapshot.atoms[*b].position),
-            [a, b, c] => angle_deg(
-                mol_snapshot.atoms[*a].position,
-                mol_snapshot.atoms[*b].position,
-                mol_snapshot.atoms[*c].position,
-            )
-            .unwrap_or(109.5),
-            [a, b, c, d] => dihedral_deg(
-                mol_snapshot.atoms[*a].position,
-                mol_snapshot.atoms[*b].position,
-                mol_snapshot.atoms[*c].position,
-                mol_snapshot.atoms[*d].position,
-            )
-            .unwrap_or(0.0),
-            _ => return,
-        };
-
-        if self.state.smart_slide.dragging_snapshot.is_none() {
-            self.state.smart_slide.active_value = current_val;
-        }
-
-        let mut slider_resp_opt = None;
-        let mut bond_order_change: Option<Option<BondOrder>> = None;
-
-        ui.horizontal(|ui| {
-            ui.strong("SmartSlide:");
-            let r_mg = ui.checkbox(&mut self.state.smart_slide.move_group, "Move Group");
-            with_tip(&r_mg, ui, HelpTopic::SmartSlideModify, &mut self.state.help_ui);
-
-            let resp = match sel.len() {
-                2 => ui.add(egui::Slider::new(&mut self.state.smart_slide.active_value, 0.5..=5.0).suffix(" Å")),
-                3 => ui.add(egui::Slider::new(&mut self.state.smart_slide.active_value, 5.0..=179.5).suffix(" °")),
-                _ => ui.add(egui::Slider::new(&mut self.state.smart_slide.active_value, -180.0..=180.0).suffix(" °")),
-            };
-            with_tip(&resp, ui, HelpTopic::SmartSlideModify, &mut self.state.help_ui);
-            slider_resp_opt = Some(resp);
-
-            if sel.len() == 2 {
-                ui.separator();
-                if ui.small_button("1").clicked() { bond_order_change = Some(Some(BondOrder::Single)); }
-                if ui.small_button("2").clicked() { bond_order_change = Some(Some(BondOrder::Double)); }
-                if ui.small_button("3").clicked() { bond_order_change = Some(Some(BondOrder::Triple)); }
-                if ui.small_button("Ar").clicked() { bond_order_change = Some(Some(BondOrder::Aromatic)); }
-                if ui.small_button("Del").clicked() { bond_order_change = Some(None); }
-            }
-        });
-
-        if let Some(new_order) = bond_order_change {
-            let active_idx = self.state.project.active_group_index;
-            if let Some(group) = self.state.project.groups.get_mut(active_idx) {
-                let _ = self.state.history.execute(Box::new(SetBondCommand::new(sel[0], sel[1], new_order)), group);
-            }
-        }
-
-        if let Some(resp) = slider_resp_opt {
-            if resp.drag_started() {
-                self.state.smart_slide.dragging_snapshot = Some(mol_snapshot.clone());
-            }
-            if resp.changed() {
-                let move_grp = self.state.smart_slide.move_group;
-                let target_val = self.state.smart_slide.active_value;
-                if let Some(mol) = self.state.active_molecule_mut() {
-                    match sel.as_slice() {
-                        [a, b] => {
-                            let _ = molecular_geometry::set_bond_length(mol, *a, *b, target_val, move_grp);
-                        }
-                        [a, b, c] => {
-                            let _ = molecular_geometry::set_valence_angle(mol, *a, *b, *c, target_val, move_grp);
-                        }
-                        [a, b, c, d] => {
-                            let _ = molecular_geometry::set_dihedral_angle(mol, *a, *b, *c, *d, target_val, move_grp);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if resp.drag_stopped()
-                && let (Some(prev), Some(next)) = (
-                    self.state.smart_slide.dragging_snapshot.take(),
-                    self.state.active_molecule().cloned(),
-                )
-            {
-                if let Some(mol) = self.state.active_molecule_mut() {
-                    *mol = prev;
-                }
-                self.state.apply_molecule_edit("SmartSlide Geometry", next);
-            }
-        }
-    }
-
-    fn draw_builder(&mut self, ui: &mut Ui) {
-        ui.heading("Molecule Groups");
-        for i in 0..self.state.project.groups.len() {
-            let name = self.state.project.groups[i].name.clone();
-            let selected = i == self.state.project.active_group_index;
-            let r = ui.selectable_label(selected, format!("G{}: {name}", i + 1));
-            with_tip(&r, ui, HelpTopic::ClipboardAndGroups, &mut self.state.help_ui);
-            if r.clicked() {
-                self.state.project.active_group_index = i;
-                self.state.fit_all_cameras();
-            }
-        }
-        if let Some(group) = self.state.active_group_mut() && group.frames.len() > 1 {
-            ui.separator();
-            ui.label(format!("Frame {} / {}", group.active_frame + 1, group.frames.len()));
-            let max_idx = group.frames.len() - 1;
-            ui.add(egui::Slider::new(&mut group.active_frame, 0..=max_idx));
-        }
-
-        if self.state.show_builder_preview {
-            ui.separator();
-            draw_builder_fragment_preview(ui, self.state);
-        }
-
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.heading("Fragment Palette");
-            let r_cap = ui.small_button("+ Custom");
-            with_tip(&r_cap, ui, HelpTopic::CustomFragment, &mut self.state.help_ui);
-            if r_cap.clicked() {
-                self.state.capture_custom_fragment();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (cat, lbl) in [
-                (FragmentCategory::ElementHybrid, "Elements"),
-                (FragmentCategory::Ring, "Rings"),
-                (FragmentCategory::RGroup, "R-Groups"),
-                (FragmentCategory::Biological, "Bio"),
-                (FragmentCategory::Custom, "Custom"),
-            ] {
-                let selected = self.state.active_category == cat;
-                let r = ui.selectable_label(selected, lbl);
-                with_tip(&r, ui, HelpTopic::BuilderFragments, &mut self.state.help_ui);
-                if r.clicked() && !selected {
-                    self.state.active_category = cat;
-                    self.state.armed_custom_fragment = None;
-                    if let Some(first_idx) =
-                        self.state.templates.iter().position(|t| t.category == cat)
-                    {
-                        self.state.active_template_idx = first_idx;
-                    }
-                    if cat == FragmentCategory::ElementHybrid {
-                        let tpl = periodic_table_ui::build_element_geometry_template(
-                            self.state.periodic_selection,
-                            self.state.periodic_coord,
-                        );
-                        self.state.armed_custom_fragment = Some(tpl);
-                    }
-                }
-            }
-        });
-
-        let cat = self.state.active_category;
-        if cat == FragmentCategory::ElementHybrid {
-            if let Some(tpl) = draw_periodic_table_selector(
-                ui,
-                &mut self.state.periodic_selection,
-                &mut self.state.periodic_coord,
-                &mut self.state.help_ui,
-            ) {
-                self.state.tool_mode = ToolMode::BuildFragment;
-                self.state.status_message = format!(
-                    "Armed '{}' — click atom to graft or empty space to place",
-                    tpl.name
+                // Top-left floating SmartSlide Pill when 2..=4 atoms are selected
+                draw_smart_slide_hud(
+                    self.state,
+                    ui.ctx(),
+                    view_id,
+                    rect.min + egui::vec2(10.0, 10.0),
+                    &tokens,
                 );
-                self.state.armed_custom_fragment = Some(tpl);
             }
-        } else {
-            let mut any_in_cat = false;
-            egui::ScrollArea::vertical().max_height(185.0).show(ui, |ui| {
-                for (idx, tpl) in self.state.templates.iter().enumerate() {
-                    if tpl.category != cat {
-                        continue;
-                    }
-                    any_in_cat = true;
-                    let selected = self.state.armed_custom_fragment.is_none()
-                        && self.state.active_template_idx == idx
-                        && self.state.tool_mode == ToolMode::BuildFragment;
-                    let r = ui.selectable_label(selected, &tpl.name);
-                    with_tip(&r, ui, HelpTopic::ToolBuildFragment, &mut self.state.help_ui);
-                    if r.clicked() {
-                        self.state.armed_custom_fragment = None;
-                        self.state.active_template_idx = idx;
-                        self.state.tool_mode = ToolMode::BuildFragment;
-                        self.state.status_message = format!(
-                            "Armed '{}' — click atom to graft or empty space to place",
-                            tpl.name
-                        );
-                    }
-                }
-                if !any_in_cat {
+        }
+    }
+}
+
+fn draw_smart_slide_hud(
+    state: &mut WorkbenchState,
+    ctx: &egui::Context,
+    view_id: usize,
+    pos: egui::Pos2,
+    tokens: &ZedTokens,
+) {
+    let Some(mol_snapshot) = state.active_molecule().cloned() else {
+        return;
+    };
+    let sel: Vec<usize> = mol_snapshot.selection.atoms.iter().copied().collect();
+    if !(2..=4).contains(&sel.len()) {
+        state.smart_slide.dragging_snapshot = None;
+        return;
+    }
+
+    let current_val = match sel.as_slice() {
+        [a, b] => distance(mol_snapshot.atoms[*a].position, mol_snapshot.atoms[*b].position),
+        [a, b, c] => angle_deg(
+            mol_snapshot.atoms[*a].position,
+            mol_snapshot.atoms[*b].position,
+            mol_snapshot.atoms[*c].position,
+        )
+        .unwrap_or(109.5),
+        [a, b, c, d] => dihedral_deg(
+            mol_snapshot.atoms[*a].position,
+            mol_snapshot.atoms[*b].position,
+            mol_snapshot.atoms[*c].position,
+            mol_snapshot.atoms[*d].position,
+        )
+        .unwrap_or(0.0),
+        _ => return,
+    };
+
+    if state.smart_slide.dragging_snapshot.is_none() {
+        state.smart_slide.active_value = current_val;
+    }
+
+    let mut slider_resp_opt = None;
+    let mut bond_order_change: Option<Option<BondOrder>> = None;
+
+    egui::Area::new(egui::Id::unique(("vp_smart_slide_hud", view_id)))
+        .order(egui::Order::Middle)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            hud_card_frame(tokens).show(ui, |ui| {
+                ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("No custom fragments captured yet. Click '+ Custom' above.")
+                        RichText::new("SmartSlide")
                             .small()
-                            .color(Color32::GRAY),
+                            .strong()
+                            .color(tokens.text_accent),
+                    );
+                    let r_mg = ui.checkbox(&mut state.smart_slide.move_group, "Move Group");
+                    with_tip(&r_mg, ui, HelpTopic::SmartSlideModify, &mut state.help_ui);
+
+                    let resp = match sel.len() {
+                        2 => ui.add(egui::Slider::new(&mut state.smart_slide.active_value, 0.5..=5.0).suffix(" Å")),
+                        3 => ui.add(egui::Slider::new(&mut state.smart_slide.active_value, 5.0..=179.5).suffix(" °")),
+                        _ => ui.add(egui::Slider::new(&mut state.smart_slide.active_value, -180.0..=180.0).suffix(" °")),
+                    };
+                    with_tip(&resp, ui, HelpTopic::SmartSlideModify, &mut state.help_ui);
+                    slider_resp_opt = Some(resp);
+
+                    if sel.len() == 2 {
+                        ui.separator();
+                        if ui.small_button("1").clicked() { bond_order_change = Some(Some(BondOrder::Single)); }
+                        if ui.small_button("2").clicked() { bond_order_change = Some(Some(BondOrder::Double)); }
+                        if ui.small_button("3").clicked() { bond_order_change = Some(Some(BondOrder::Triple)); }
+                        if ui.small_button("Ar").clicked() { bond_order_change = Some(Some(BondOrder::Aromatic)); }
+                        if ui.small_button("Del").clicked() { bond_order_change = Some(None); }
+                    }
+                });
+            });
+        });
+
+    if let Some(new_order) = bond_order_change {
+        let active_idx = state.project.active_group_index;
+        if let Some(group) = state.project.groups.get_mut(active_idx) {
+            let _ = state.history.execute(Box::new(SetBondCommand::new(sel[0], sel[1], new_order)), group);
+        }
+    }
+
+    if let Some(resp) = slider_resp_opt {
+        if resp.drag_started() {
+            state.smart_slide.dragging_snapshot = Some(mol_snapshot.clone());
+        }
+        if resp.changed() {
+            let move_grp = state.smart_slide.move_group;
+            let target_val = state.smart_slide.active_value;
+            if let Some(mol) = state.active_molecule_mut() {
+                match sel.as_slice() {
+                    [a, b] => {
+                        let _ = molecular_geometry::set_bond_length(mol, *a, *b, target_val, move_grp);
+                    }
+                    [a, b, c] => {
+                        let _ = molecular_geometry::set_valence_angle(mol, *a, *b, *c, target_val, move_grp);
+                    }
+                    [a, b, c, d] => {
+                        let _ = molecular_geometry::set_dihedral_angle(mol, *a, *b, *c, *d, target_val, move_grp);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if resp.drag_stopped()
+            && let (Some(prev), Some(next)) = (
+                state.smart_slide.dragging_snapshot.take(),
+                state.active_molecule().cloned(),
+            )
+        {
+            if let Some(mol) = state.active_molecule_mut() {
+                *mol = prev;
+            }
+            state.apply_molecule_edit("SmartSlide Geometry", next);
+        }
+    }
+}
+
+fn draw_builder_panel(state: &mut WorkbenchState, ui: &mut Ui) {
+    ui.heading("Molecule Groups");
+    for i in 0..state.project.groups.len() {
+        let name = state.project.groups[i].name.clone();
+        let selected = i == state.project.active_group_index;
+        let r = ui.selectable_label(selected, format!("G{}: {name}", i + 1));
+        with_tip(&r, ui, HelpTopic::ClipboardAndGroups, &mut state.help_ui);
+        if r.clicked() {
+            state.project.active_group_index = i;
+            state.fit_all_cameras();
+        }
+    }
+    if let Some(group) = state.active_group_mut() && group.frames.len() > 1 {
+        ui.separator();
+        ui.label(format!("Frame {} / {}", group.active_frame + 1, group.frames.len()));
+        let max_idx = group.frames.len() - 1;
+        ui.add(egui::Slider::new(&mut group.active_frame, 0..=max_idx));
+    }
+
+    if state.show_builder_preview {
+        ui.separator();
+        draw_builder_fragment_preview(ui, state);
+    }
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.heading("Fragment Palette");
+        let r_cap = ui.small_button("+ Custom");
+        with_tip(&r_cap, ui, HelpTopic::CustomFragment, &mut state.help_ui);
+        if r_cap.clicked() {
+            state.capture_custom_fragment();
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (cat, lbl) in [
+            (FragmentCategory::ElementHybrid, "Elements"),
+            (FragmentCategory::Ring, "Rings"),
+            (FragmentCategory::RGroup, "R-Groups"),
+            (FragmentCategory::Biological, "Bio"),
+            (FragmentCategory::Custom, "Custom"),
+        ] {
+            let selected = state.active_category == cat;
+            let r = ui.selectable_label(selected, lbl);
+            with_tip(&r, ui, HelpTopic::BuilderFragments, &mut state.help_ui);
+            if r.clicked() && !selected {
+                state.active_category = cat;
+                state.armed_custom_fragment = None;
+                if let Some(first_idx) = state.templates.iter().position(|t| t.category == cat) {
+                    state.active_template_idx = first_idx;
+                }
+                if cat == FragmentCategory::ElementHybrid {
+                    let tpl = periodic_table_ui::build_element_geometry_template(
+                        state.periodic_selection,
+                        state.periodic_coord,
+                    );
+                    state.armed_custom_fragment = Some(tpl);
+                }
+            }
+        }
+    });
+
+    let cat = state.active_category;
+    if cat == FragmentCategory::ElementHybrid {
+        if let Some(tpl) = draw_periodic_table_selector(
+            ui,
+            &mut state.periodic_selection,
+            &mut state.periodic_coord,
+            &mut state.help_ui,
+        ) {
+            state.tool_mode = ToolMode::BuildFragment;
+            state.status_message = format!(
+                "Armed '{}' — click atom to graft or empty space to place",
+                tpl.name
+            );
+            state.armed_custom_fragment = Some(tpl);
+        }
+    } else {
+        let mut any_in_cat = false;
+        egui::ScrollArea::vertical().max_height(185.0).show(ui, |ui| {
+            for (idx, tpl) in state.templates.iter().enumerate() {
+                if tpl.category != cat {
+                    continue;
+                }
+                any_in_cat = true;
+                let selected = state.armed_custom_fragment.is_none()
+                    && state.active_template_idx == idx
+                    && state.tool_mode == ToolMode::BuildFragment;
+                let r = ui.selectable_label(selected, &tpl.name);
+                with_tip(&r, ui, HelpTopic::ToolBuildFragment, &mut state.help_ui);
+                if r.clicked() {
+                    state.armed_custom_fragment = None;
+                    state.active_template_idx = idx;
+                    state.tool_mode = ToolMode::BuildFragment;
+                    state.status_message = format!(
+                        "Armed '{}' — click atom to graft or empty space to place",
+                        tpl.name
                     );
                 }
-            });
-        }
-
-        ui.separator();
-        ui.strong("Structure Actions");
-        ui.horizontal_wrapped(|ui| {
-            let r1 = ui.button("Add Valence H");
-            with_tip(&r1, ui, HelpTopic::AddValence, &mut self.state.help_ui);
-            if r1.clicked() {
-                self.state.add_valence_active();
             }
-
-            let r2 = ui.button("Clean");
-            with_tip(&r2, ui, HelpTopic::CleanStructure, &mut self.state.help_ui);
-            if r2.clicked() {
-                self.state.clean_active();
-            }
-
-            let r3 = ui.button("Rebond");
-            with_tip(&r3, ui, HelpTopic::RebondAndWeakBonds, &mut self.state.help_ui);
-            if r3.clicked() {
-                self.state.rebond_active();
-            }
-
-            let r_sym = ui.button("Symmetrize");
-            with_tip(&r_sym, ui, HelpTopic::ReorientAndSymmetrize, &mut self.state.help_ui);
-            if r_sym.clicked() && let Some(mut next) = self.state.active_molecule().cloned() {
-                let pg = symmetrize_molecule(&mut next, SymmetryTolerance::Loose);
-                self.state.apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
-            }
-
-            let r_reo = ui.button("Reorient");
-            with_tip(&r_reo, ui, HelpTopic::ReorientAndSymmetrize, &mut self.state.help_ui);
-            if r_reo.clicked() && let Some(mut next) = self.state.active_molecule().cloned() {
-                reorient_principal_axes(&mut next);
-                self.state.apply_molecule_edit("Reorient Principal Axes", next);
-            }
-
-            let r4 = ui.button("Centroid X");
-            with_tip(&r4, ui, HelpTopic::PlaceAtCentroid, &mut self.state.help_ui);
-            if r4.clicked() && let Some(mut next) = self.state.active_molecule().cloned() {
-                let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
-                place_centroid_dummy(&mut next, &sel);
-                self.state.apply_molecule_edit("Place Centroid Dummy", next);
-            }
-
-            let r5 = ui.button("Invert");
-            with_tip(&r5, ui, HelpTopic::DeleteAndInvertAtom, &mut self.state.help_ui);
-            if r5.clicked() && let Some(mut next) = self.state.active_molecule().cloned() {
-                let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
-                invert_atoms(&mut next, &sel);
-                self.state.apply_molecule_edit("Invert Coordinates", next);
-            }
-
-            let r6 = ui.button("Newman");
-            with_tip(&r6, ui, HelpTopic::NewmanProjection, &mut self.state.help_ui);
-            if r6.clicked() {
-                self.state.align_newman_projection();
+            if !any_in_cat {
+                ui.label(
+                    RichText::new("No custom fragments captured yet. Click '+ Custom' above.")
+                        .small()
+                        .color(Color32::GRAY),
+                );
             }
         });
     }
 
-    fn draw_inspector(&mut self, ui: &mut Ui) {
-        let active_idx = self.state.project.active_group_index;
-        let Some(mol) = self
-            .state
-            .project
-            .groups
-            .get(active_idx)
-            .and_then(|g| g.active())
-        else {
-            return;
-        };
-        ui.heading(&mol.title);
-        ui.label(format!(
-            "Atoms: {} | Bonds: {} | Electrons: {}",
-            mol.atoms.len(),
-            mol.bonds.len(),
-            mol.electron_count()
-        ));
-        ui.label(format!(
-            "Charge: {} | Multiplicity: {} ({})",
-            mol.charge,
-            mol.multiplicity,
-            if mol.is_spin_multiplicity_valid() { "valid parity" } else { "INVALID spin parity" }
-        ));
-        if let Some(e) = mol.metadata.energy_hartree {
-            ui.label(format!("Energy: {e:.8} Hartree"));
+    ui.separator();
+    ui.strong("Structure Actions");
+    ui.horizontal_wrapped(|ui| {
+        let r1 = ui.button("Add Valence H");
+        with_tip(&r1, ui, HelpTopic::AddValence, &mut state.help_ui);
+        if r1.clicked() {
+            state.add_valence_active();
         }
-        if let Some(cube) = &self.state.active_cube {
-            let (lo, hi) = cube.min_max();
-            ui.separator();
-            ui.strong("Volumetric Cube");
-            ui.label(format!(
-                "Grid: {} x {} x {} | Range: [{lo:.3e}, {hi:.3e}]",
-                cube.dimensions[0], cube.dimensions[1], cube.dimensions[2]
-            ));
+
+        let r2 = ui.button("Clean");
+        with_tip(&r2, ui, HelpTopic::CleanStructure, &mut state.help_ui);
+        if r2.clicked() {
+            state.clean_active();
         }
-        if let Some(fchk) = &self.state.active_fchk {
-            ui.separator();
-            ui.strong("FCHK Orbitals");
-            ui.label(format!(
-                "Basis: {} | Alpha MOs: {} | Occ: {}",
-                fchk.num_basis_functions,
-                fchk.alpha_orbital_energies_ha.len(),
-                fchk.num_alpha
-            ));
+
+        let r3 = ui.button("Rebond");
+        with_tip(&r3, ui, HelpTopic::RebondAndWeakBonds, &mut state.help_ui);
+        if r3.clicked() {
+            state.rebond_active();
         }
-        ui.separator();
-        ui.strong("Gaussian Input (.gjf) Route & Preview");
-        ui.text_edit_singleline(&mut self.state.route_draft);
-        let preview = write_gjf(&Link0Directives::default(), &self.state.route_draft, mol, "");
-        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            ui.monospace(preview);
-        });
+
+        let r_sym = ui.button("Symmetrize");
+        with_tip(&r_sym, ui, HelpTopic::ReorientAndSymmetrize, &mut state.help_ui);
+        if r_sym.clicked() && let Some(mut next) = state.active_molecule().cloned() {
+            let pg = symmetrize_molecule(&mut next, SymmetryTolerance::Loose);
+            state.apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
+        }
+
+        let r_reo = ui.button("Reorient");
+        with_tip(&r_reo, ui, HelpTopic::ReorientAndSymmetrize, &mut state.help_ui);
+        if r_reo.clicked() && let Some(mut next) = state.active_molecule().cloned() {
+            reorient_principal_axes(&mut next);
+            state.apply_molecule_edit("Reorient Principal Axes", next);
+        }
+
+        let r4 = ui.button("Centroid X");
+        with_tip(&r4, ui, HelpTopic::PlaceAtCentroid, &mut state.help_ui);
+        if r4.clicked() && let Some(mut next) = state.active_molecule().cloned() {
+            let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
+            place_centroid_dummy(&mut next, &sel);
+            state.apply_molecule_edit("Place Centroid Dummy", next);
+        }
+
+        let r5 = ui.button("Invert");
+        with_tip(&r5, ui, HelpTopic::DeleteAndInvertAtom, &mut state.help_ui);
+        if r5.clicked() && let Some(mut next) = state.active_molecule().cloned() {
+            let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
+            invert_atoms(&mut next, &sel);
+            state.apply_molecule_edit("Invert Coordinates", next);
+        }
+
+        let r6 = ui.button("Newman");
+        with_tip(&r6, ui, HelpTopic::NewmanProjection, &mut state.help_ui);
+        if r6.clicked() {
+            state.align_newman_projection();
+        }
+    });
+}
+
+fn draw_inspector_panel(state: &mut WorkbenchState, ui: &mut Ui) {
+    let active_idx = state.project.active_group_index;
+    let Some(mol) = state
+        .project
+        .groups
+        .get(active_idx)
+        .and_then(|g| g.active())
+    else {
+        return;
+    };
+    ui.heading(&mol.title);
+    ui.label(format!(
+        "Atoms: {} | Bonds: {} | Electrons: {}",
+        mol.atoms.len(),
+        mol.bonds.len(),
+        mol.electron_count()
+    ));
+    ui.label(format!(
+        "Charge: {} | Multiplicity: {} ({})",
+        mol.charge,
+        mol.multiplicity,
+        if mol.is_spin_multiplicity_valid() { "valid parity" } else { "INVALID spin parity" }
+    ));
+    if let Some(e) = mol.metadata.energy_hartree {
+        ui.label(format!("Energy: {e:.8} Hartree"));
     }
+    if let Some(cube) = &state.active_cube {
+        let (lo, hi) = cube.min_max();
+        ui.separator();
+        ui.strong("Volumetric Cube");
+        ui.label(format!(
+            "Grid: {} x {} x {} | Range: [{lo:.3e}, {hi:.3e}]",
+            cube.dimensions[0], cube.dimensions[1], cube.dimensions[2]
+        ));
+    }
+    if let Some(fchk) = &state.active_fchk {
+        ui.separator();
+        ui.strong("FCHK Orbitals");
+        ui.label(format!(
+            "Basis: {} | Alpha MOs: {} | Occ: {}",
+            fchk.num_basis_functions,
+            fchk.alpha_orbital_energies_ha.len(),
+            fchk.num_alpha
+        ));
+    }
+    ui.separator();
+    ui.strong("Gaussian Input (.gjf) Route & Preview");
+    ui.text_edit_singleline(&mut state.route_draft);
+    let preview = write_gjf(&Link0Directives::default(), &state.route_draft, mol, "");
+    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+        ui.monospace(preview);
+    });
 }

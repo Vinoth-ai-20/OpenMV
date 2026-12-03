@@ -40,8 +40,8 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 130.0), Sense::click());
     with_tip(&resp, ui, HelpTopic::BuilderFragments, &mut state.help_ui);
 
-    ui.painter()
-        .rect_filled(rect, 4.0, Color32::from_rgb(125, 128, 134));
+    let bg = state.theme_tokens.toolbar_bg;
+    ui.painter().rect_filled(rect, 4.0, bg);
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         MoleculeRenderCallback {
@@ -49,7 +49,12 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
             scene,
             camera: cam,
             viewport_size: [rect.width(), rect.height()],
-            fog_color_density: [0.49, 0.50, 0.52, 0.0],
+            fog_color_density: [
+                f32::from(bg.r()) / 255.0,
+                f32::from(bg.g()) / 255.0,
+                f32::from(bg.b()) / 255.0,
+                0.0,
+            ],
             clip_params: [0.0, -0.5, -80.0, 5.0],
         },
     ));

@@ -221,8 +221,12 @@ pub fn draw_3d_results_graph(ui: &mut Ui, state: &mut WorkbenchState) {
         ..Default::default()
     };
 
-    ui.painter()
-        .rect_filled(rect, 4.0, Color32::from_rgb(18, 22, 30));
+    let bg = state.theme_tokens.viewport_bg_rgb;
+    ui.painter().rect_filled(
+        rect,
+        4.0,
+        Color32::from_rgb((bg[0] * 255.0) as u8, (bg[1] * 255.0) as u8, (bg[2] * 255.0) as u8),
+    );
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         MoleculeRenderCallback {
@@ -230,7 +234,7 @@ pub fn draw_3d_results_graph(ui: &mut Ui, state: &mut WorkbenchState) {
             scene: Arc::new(scene),
             camera: state.graph_3d_ui.camera.clone(),
             viewport_size: [rect.width(), rect.height()],
-            fog_color_density: [0.07, 0.09, 0.12, 0.0],
+            fog_color_density: [bg[0], bg[1], bg[2], 0.0],
             clip_params: [0.0, -0.5, -80.0, state.graph_3d_ui.camera.distance],
         },
     ));

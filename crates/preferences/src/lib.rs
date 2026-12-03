@@ -18,6 +18,49 @@ pub enum PreferencesError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    OneDark,
+    OneLight,
+    CustomJson,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiDensity {
+    #[default]
+    Compact,
+    Comfortable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceLayoutPrefs {
+    pub theme_mode: ThemeMode,
+    pub custom_theme_path: Option<String>,
+    pub density: UiDensity,
+    pub show_left_dock: bool,
+    pub show_right_dock: bool,
+    pub show_bottom_dock: bool,
+    pub show_floating_hud: bool,
+    pub sync_viewport_bg_with_theme: bool,
+}
+
+impl Default for WorkspaceLayoutPrefs {
+    fn default() -> Self {
+        Self {
+            theme_mode: ThemeMode::OneDark,
+            custom_theme_path: None,
+            density: UiDensity::Compact,
+            show_left_dock: true,
+            show_right_dock: true,
+            show_bottom_dock: true,
+            show_floating_hud: true,
+            sync_viewport_bg_with_theme: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DisplayStyle {
     #[default]
     BallAndStick,
@@ -45,7 +88,7 @@ impl Default for DisplayPreferences {
             show_hydrogens: true,
             show_dummy_atoms: true,
             show_labels: false,
-            background_rgb: [0.09, 0.11, 0.14],
+            background_rgb: [0.125, 0.141, 0.169],
             depth_cue_fog: true,
             perspective: true,
         }
@@ -75,6 +118,7 @@ pub struct CalculationScheme {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppPreferences {
     pub schema_version: u32,
     pub display: DisplayPreferences,
@@ -82,6 +126,7 @@ pub struct AppPreferences {
     pub schemes: Vec<CalculationScheme>,
     pub rebond_tolerance_angstrom: f64,
     pub recent_files: Vec<String>,
+    pub workspace_layout: WorkspaceLayoutPrefs,
 }
 
 impl Default for AppPreferences {
@@ -106,6 +151,7 @@ impl Default for AppPreferences {
             ],
             rebond_tolerance_angstrom: 0.45,
             recent_files: Vec::new(),
+            workspace_layout: WorkspaceLayoutPrefs::default(),
         }
     }
 }
@@ -151,5 +197,28 @@ mod tests {
         let text = toml::to_string_pretty(&prefs).unwrap();
         let decoded: AppPreferences = toml::from_str(&text).unwrap();
         assert_eq!(prefs, decoded);
+    }
+
+    #[test]
+    fn legacy_toml_without_workspace_layout_loads_defaults() {
+        let legacy = r#"
+schema_version = 1
+rebond_tolerance_angstrom = 0.45
+recent_files = []
+
+[display]
+default_style = "BallAndStick"
+show_hydrogens = true
+show_dummy_atoms = true
+show_labels = false
+background_rgb = [0.09, 0.11, 0.14]
+depth_cue_fog = true
+perspective = true
+
+[external_engines]
+schemes = []
+"#;
+        let decoded: AppPreferences = toml::from_str(legacy).unwrap();
+        assert_eq!(decoded.workspace_layout, WorkspaceLayoutPrefs::default());
     }
 }

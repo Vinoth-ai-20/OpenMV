@@ -30,6 +30,7 @@ molecule-model = { path = "../molecule-model" }
 preferences = { path = "../preferences" }
 project-manager = { path = "../project-manager" }
 rfd = { workspace = true }
+serde_json = { workspace = true }
 spectra-viewer = { path = "../spectra-viewer" }
 structure-io = { path = "../structure-io" }
 tracing = { workspace = true }

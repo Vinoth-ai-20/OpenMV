@@ -3,6 +3,8 @@
 
 use egui::{Color32, CornerRadius, Frame, Order, Pos2, Rect, Response, RichText, Stroke, Ui};
 
+use crate::theme::ZedTokens;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HelpTopic {
     MouseNavigation,
@@ -102,16 +104,16 @@ impl HelpTopic {
         match self {
             Self::MouseNavigation => TopicMeta {
                 category: "Viewport & Mouse",
-                title: "GaussView 3D Mouse Navigation",
-                shortcut: "LMB: Rotate | RMB Drag: Zoom / Z-Roll | MMB / Shift+LMB: Translate | Alt+Drag: Move Sel",
-                brief: "Rotate, zoom, Z-roll, pan, or translate individual fragments directly with GaussView mouse actions.",
-                details: "Matches GaussView 6 mouse controls: Left-drag orbits X/Y, Right-drag vertical zooms and horizontal rolls around Z, Middle-drag or Shift+Left-drag pans the view, Right-click opens the context menu, and Alt+Left/Right-drag moves/rotates selected atoms independently.",
+                title: "OpenMV 3D Mouse Navigation & Shortcuts",
+                shortcut: "LMB: Rotate | RMB Drag: Zoom / Z-Roll | MMB / Shift+LMB: Pan | Ctrl+Shift+P: Command Palette",
+                brief: "Rotate, zoom, Z-roll, or pan around the selected atom centroid, plus instant Zed-style keyboard shortcuts.",
+                details: "Supports GaussView 6 mouse controls (Left-drag orbits, Right-drag zooms/Z-rolls, Middle/Shift+Left pans, Alt+Drag moves selection, Right-click opens context menu) combined with OpenMV's Zed-style Command Palette (Ctrl+Shift+P), Quick Switcher (Ctrl+P), Dock Toggles (Ctrl+B / Ctrl+Alt+B / Ctrl+Shift+J), and Theme Switcher (Alt+T).",
                 steps: &[
-                    "Drag with Left Mouse Button (LMB) on empty space or atoms to orbit in 3D.",
+                    "Drag with Left Mouse Button (LMB) to orbit around the selected atom(s) centroid.",
                     "Drag with Right Mouse Button (RMB) up/down to Zoom, or left/right to spin in the screen plane (Z-rotation).",
-                    "Drag with Middle Mouse Button (MMB) or Shift+LMB to translate the molecule across the viewport.",
-                    "Hold Alt + LMB Drag (or Alt + RMB Drag) to translate or rotate only the currently selected atoms/fragment.",
-                    "Single Right-Click without dragging opens the quick Viewport Context Menu.",
+                    "Drag with Middle Mouse Button (MMB) or Shift+LMB to pan the view.",
+                    "Press Ctrl+Shift+P for the fuzzy Command Palette, Ctrl+P for Quick Switcher, or Alt+T to switch One Dark / One Light.",
+                    "Single Right-Click without dragging opens the atom-aware Viewport Context Menu.",
                 ],
             },
             Self::ToolSelectClick => TopicMeta {
@@ -655,7 +657,11 @@ pub fn with_tip(resp: &Response, ui: &Ui, topic: HelpTopic, help: &mut HelpUiSta
 }
 
 /// Call once per frame after panels render to draw the sticky interactive hover tooltip with a clickable tutorial link.
-pub fn render_sticky_tooltip(ctx: &egui::Context, help: &mut HelpUiState) {
+pub fn render_sticky_tooltip(
+    ctx: &egui::Context,
+    help: &mut HelpUiState,
+    tokens: &ZedTokens,
+) {
     const HOVER_DWELL_SECS: f64 = 0.55;
     let now = ctx.input(|i| i.time);
     let candidate = help.hover_candidate.take();
@@ -734,25 +740,25 @@ pub fn render_sticky_tooltip(ctx: &egui::Context, help: &mut HelpUiState) {
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
             Frame::popup(ui.style())
-                .fill(Color32::from_rgb(24, 28, 36))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(80, 120, 185)))
+                .fill(tokens.elevated_surface_bg)
+                .stroke(Stroke::new(1.0, tokens.border_focused))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_max_width(est_w);
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(RichText::new(meta.title).color(Color32::WHITE).small());
+                        ui.strong(RichText::new(meta.title).color(tokens.text).small());
                         ui.label(
                             RichText::new(format!("[{}]", meta.category))
-                                .color(Color32::from_rgb(130, 180, 250))
+                                .color(tokens.text_accent)
                                 .small(),
                         );
                     });
-                    ui.label(RichText::new(meta.brief).color(Color32::from_gray(225)).small());
+                    ui.label(RichText::new(meta.brief).color(tokens.text_muted).small());
                     if !meta.shortcut.is_empty() {
                         ui.label(
                             RichText::new(meta.shortcut)
-                                .color(Color32::from_rgb(250, 210, 120))
+                                .color(tokens.status_warning)
                                 .monospace()
                                 .small(),
                         );
@@ -760,7 +766,7 @@ pub fn render_sticky_tooltip(ctx: &egui::Context, help: &mut HelpUiState) {
                     ui.horizontal(|ui| {
                         let link = ui.link(
                             RichText::new("More details & Tutorial (F1) ->")
-                                .color(Color32::from_rgb(110, 200, 255))
+                                .color(tokens.text_accent)
                                 .small(),
                         );
                         if link.clicked() {
