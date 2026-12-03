@@ -3,6 +3,7 @@ name = "gaussian-io"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Gaussian input (.gjf / .com) parser, Z-matrix resolver, and route generator"
 
 [dependencies]

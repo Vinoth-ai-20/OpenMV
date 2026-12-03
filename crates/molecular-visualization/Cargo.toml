@@ -3,6 +3,7 @@ name = "molecular-visualization"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Display styles, color schemes, atomic/bond labels, and overlay vector policy"
 
 [dependencies]

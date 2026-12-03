@@ -3,6 +3,7 @@ name = "gaussian-output-parser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Parsers for Gaussian formatted checkpoints (.fchk) and streaming log files (.log, .out, .log.gz)"
 
 [dependencies]

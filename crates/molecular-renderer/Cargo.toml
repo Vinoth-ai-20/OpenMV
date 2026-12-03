@@ -3,6 +3,7 @@ name = "molecular-renderer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "wgpu 3D molecular renderer using GPU-instanced raycasted sphere and cylinder impostors"
 
 [dependencies]

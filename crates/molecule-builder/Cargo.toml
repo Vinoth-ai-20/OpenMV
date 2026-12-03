@@ -3,6 +3,7 @@ name = "molecule-builder"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Clean-room molecular fragment library, valence-aware grafting, and hydrogen saturation"
 
 [dependencies]

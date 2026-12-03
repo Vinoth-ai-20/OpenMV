@@ -3,6 +3,7 @@ name = "structure-io"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Molecular structure parsers and writers for XYZ, PDB, and MDL MOL/SDF"
 
 [dependencies]

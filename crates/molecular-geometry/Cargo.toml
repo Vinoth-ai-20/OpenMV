@@ -3,6 +3,7 @@ name = "molecular-geometry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Internal coordinates, SmartSlide rigid transforms, Z-matrix conversion, and covalent rebonding"
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "molecule-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Undo/Redo command engine and structural editing primitives for MoleculeGroup"
 
 [dependencies]

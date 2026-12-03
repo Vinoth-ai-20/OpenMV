@@ -3,6 +3,7 @@ name = "volumetric-data"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Gaussian .cube parser/writer, Marching Cubes isosurfaces, mapped scalar fields, and 2D contours"
 
 [dependencies]

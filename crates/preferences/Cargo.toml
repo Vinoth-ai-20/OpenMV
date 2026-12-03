@@ -3,6 +3,7 @@ name = "preferences"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "User preferences, display defaults, color schemes, and calculation scheme templates"
 
 [dependencies]

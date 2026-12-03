@@ -3,6 +3,7 @@ name = "molecule-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Core chemistry constants, periodic table, element properties, and unit conversions"
 
 [dependencies]

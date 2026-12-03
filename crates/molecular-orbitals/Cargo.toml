@@ -3,6 +3,7 @@ name = "molecular-orbitals"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 gaussian-output-parser = { path = "../gaussian-output-parser" }
