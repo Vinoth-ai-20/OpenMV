@@ -78,18 +78,19 @@ pub fn parse_fchk_file(path: &Path) -> Result<FchkData, FchkError> {
     parse_fchk(BufReader::new(file))
 }
 
-pub fn parse_fchk<R: BufRead>(reader: R) -> Result<FchkData, FchkError> {
-    let mut lines = reader.lines();
-    let title = lines
-        .next()
-        .ok_or_else(|| FchkError::Malformed("missing line 1 title".into()))??
-        .trim()
-        .to_string();
-    let job_line = lines
-        .next()
-        .ok_or_else(|| FchkError::Malformed("missing line 2 job summary".into()))??
-        .trim()
-        .to_string();
+pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
+    let mut line = String::with_capacity(256);
+    line.clear();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(FchkError::Malformed("missing line 1 title".into()));
+    }
+    let title = line.trim().to_string();
+
+    line.clear();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(FchkError::Malformed("missing line 2 job summary".into()));
+    }
+    let job_line = line.trim().to_string();
 
     let mut data = FchkData {
         title,
@@ -142,8 +143,11 @@ pub fn parse_fchk<R: BufRead>(reader: R) -> Result<FchkData, FchkError> {
     }
     let mut active_array: Option<ActiveFchkArray> = None;
 
-    for line_res in lines {
-        let line = line_res?;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
         if let Some(ref mut active) = active_array {
             for tok in line.split_whitespace() {
                 if active.is_real {
@@ -214,13 +218,12 @@ pub fn parse_fchk<R: BufRead>(reader: R) -> Result<FchkData, FchkError> {
         }
         let label = line.get(0..40).unwrap_or("").trim();
         let rest = line.get(40..).unwrap_or("").trim();
-        let toks: Vec<&str> = rest.split_whitespace().collect();
-        if toks.len() < 2 {
+        let mut toks = rest.split_whitespace();
+        let (Some(kind), Some(t1)) = (toks.next(), toks.next()) else {
             continue;
-        }
-        let kind = toks[0];
-        if toks[1] == "N=" {
-            let count: usize = toks.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+        };
+        if t1 == "N=" {
+            let count: usize = toks.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             let is_real = kind == "R";
             let target = match label {
                 "Atomic numbers" => ArrayTarget::AtomicNumbers,
@@ -238,27 +241,28 @@ pub fn parse_fchk<R: BufRead>(reader: R) -> Result<FchkData, FchkError> {
                 _ => ArrayTarget::Skip,
             };
             if count > 0 {
+                let prealloc = count.min(1_048_576);
                 active_array = Some(ActiveFchkArray {
                     target,
                     is_real,
                     expected: count,
-                    reals: Vec::new(),
-                    ints: Vec::new(),
+                    reals: if is_real { Vec::with_capacity(prealloc) } else { Vec::new() },
+                    ints: if !is_real { Vec::with_capacity(prealloc) } else { Vec::new() },
                 });
             }
         } else {
             match (label, kind) {
-                ("Charge", "I") => data.charge = toks[1].parse().unwrap_or(0),
-                ("Multiplicity", "I") => data.multiplicity = toks[1].parse().unwrap_or(1),
-                ("Number of electrons", "I") => data.num_electrons = toks[1].parse().unwrap_or(0),
-                ("Number of alpha electrons", "I") => data.num_alpha = toks[1].parse().unwrap_or(0),
-                ("Number of beta electrons", "I") => data.num_beta = toks[1].parse().unwrap_or(0),
-                ("Number of basis functions", "I") => data.num_basis_functions = toks[1].parse().unwrap_or(0),
+                ("Charge", "I") => data.charge = t1.parse().unwrap_or(0),
+                ("Multiplicity", "I") => data.multiplicity = t1.parse().unwrap_or(1),
+                ("Number of electrons", "I") => data.num_electrons = t1.parse().unwrap_or(0),
+                ("Number of alpha electrons", "I") => data.num_alpha = t1.parse().unwrap_or(0),
+                ("Number of beta electrons", "I") => data.num_beta = t1.parse().unwrap_or(0),
+                ("Number of basis functions", "I") => data.num_basis_functions = t1.parse().unwrap_or(0),
                 ("Number of independent functions", "I") => {
-                    data.num_independent_functions = toks[1].parse().unwrap_or(0)
+                    data.num_independent_functions = t1.parse().unwrap_or(0)
                 }
-                ("SCF Energy", "R") => data.scf_energy_ha = parse_fortran_f64(toks[1]),
-                ("Total Energy", "R") => data.total_energy_ha = parse_fortran_f64(toks[1]),
+                ("SCF Energy", "R") => data.scf_energy_ha = parse_fortran_f64(t1),
+                ("Total Energy", "R") => data.total_energy_ha = parse_fortran_f64(t1),
                 _ => {}
             }
         }
@@ -267,8 +271,13 @@ pub fn parse_fchk<R: BufRead>(reader: R) -> Result<FchkData, FchkError> {
     Ok(data)
 }
 
+#[inline]
 fn parse_fortran_f64(tok: &str) -> Option<f64> {
-    tok.replace('D', "E").replace('d', "e").parse::<f64>().ok()
+    if !tok.as_bytes().iter().any(|&b| b == b'D' || b == b'd') {
+        tok.parse::<f64>().ok()
+    } else {
+        tok.replace(['D', 'd'], "E").parse::<f64>().ok()
+    }
 }
 
 #[cfg(test)]

@@ -16,14 +16,39 @@ impl Default for ArcballCamera {
         Self {
             target: Vec3::ZERO,
             distance: 10.0,
-            orientation: Quat::IDENTITY,
+            orientation: Self::isometric_orientation(),
             fov_y_rad: 45.0_f32.to_radians(),
-            perspective: true,
+            perspective: false,
         }
     }
 }
 
 impl ArcballCamera {
+    #[must_use]
+    pub fn isometric_orientation() -> Quat {
+        // Classic 3-axis CAD isometric orientation: 45 deg yaw, ~35.264 deg pitch down
+        let yaw = Quat::from_axis_angle(Vec3::Y, 45.0_f32.to_radians());
+        let pitch = Quat::from_axis_angle(Vec3::X, -35.264_f32.to_radians());
+        (yaw * pitch).normalize()
+    }
+
+    pub fn set_isometric(&mut self) {
+        self.orientation = Self::isometric_orientation();
+        self.perspective = false;
+    }
+
+    pub fn snap_xy(&mut self) {
+        self.orientation = Quat::IDENTITY;
+    }
+
+    pub fn snap_xz(&mut self) {
+        self.orientation = Quat::from_axis_angle(Vec3::X, -std::f32::consts::FRAC_PI_2);
+    }
+
+    pub fn snap_yz(&mut self) {
+        self.orientation = Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2);
+    }
+
     pub fn fit_bounds(&mut self, center: Vec3, radius: f32) {
         self.target = center;
         self.distance = (radius.max(1.0) * 2.6).clamp(3.0, 500.0);
@@ -71,11 +96,22 @@ impl ArcballCamera {
         }
     }
 
-    /// Projects a 3D world point onto 2D viewport screen coordinates.
+    /// Precomputes the combined projection * view matrix for batch screen projection.
     #[must_use]
-    pub fn project_to_screen(&self, world: Vec3, viewport_rect: egui::Rect) -> Option<egui::Pos2> {
+    pub fn view_proj_matrix(&self, viewport_rect: egui::Rect) -> Mat4 {
         let aspect = (viewport_rect.width() / viewport_rect.height().max(1.0)).max(0.01);
-        let clip = self.proj_matrix(aspect) * self.view_matrix() * Vec4::new(world.x, world.y, world.z, 1.0);
+        self.proj_matrix(aspect) * self.view_matrix()
+    }
+
+    /// Projects a 3D world point using a precomputed `view_proj_matrix`.
+    #[must_use]
+    #[inline]
+    pub fn project_point_with_vp(
+        vp: &Mat4,
+        world: Vec3,
+        viewport_rect: egui::Rect,
+    ) -> Option<egui::Pos2> {
+        let clip = *vp * Vec4::new(world.x, world.y, world.z, 1.0);
         if clip.w <= 1e-4 {
             return None;
         }
@@ -86,5 +122,12 @@ impl ArcballCamera {
         let x = viewport_rect.left() + (ndc.x * 0.5 + 0.5) * viewport_rect.width();
         let y = viewport_rect.top() + (0.5 - ndc.y * 0.5) * viewport_rect.height();
         Some(egui::pos2(x, y))
+    }
+
+    /// Projects a 3D world point onto 2D viewport screen coordinates.
+    #[must_use]
+    pub fn project_to_screen(&self, world: Vec3, viewport_rect: egui::Rect) -> Option<egui::Pos2> {
+        let vp = self.view_proj_matrix(viewport_rect);
+        Self::project_point_with_vp(&vp, world, viewport_rect)
     }
 }

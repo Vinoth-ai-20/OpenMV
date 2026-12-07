@@ -104,11 +104,19 @@ pub fn detect_point_group(mol: &Molecule, tol: SymmetryTolerance) -> PointGroupI
         };
     }
 
-    // Collect candidate symmetry axes: principal axes + atom directions + bond/pair midpoints
-    let mut candidate_axes = vec![axes[0], axes[1], axes[2]];
+    // Collect deduplicated candidate symmetry axes: principal axes + atom directions + bond/pair midpoints
+    let mut candidate_axes = Vec::with_capacity(32);
+    let mut push_axis = |u: [f64; 3]| {
+        if !candidate_axes.iter().any(|&a| dot(a, u).abs() > 0.999) {
+            candidate_axes.push(u);
+        }
+    };
+    for ax in axes {
+        push_axis(ax);
+    }
     for &(_, p) in &pts {
         if let Ok(u) = normalize(p) {
-            candidate_axes.push(u);
+            push_axis(u);
         }
     }
     for i in 0..pts.len().min(32) {
@@ -119,10 +127,10 @@ pub fn detect_point_group(mol: &Molecule, tol: SymmetryTolerance) -> PointGroupI
                     pts[i].1[1] + pts[j].1[1],
                     pts[i].1[2] + pts[j].1[2],
                 ]) {
-                    candidate_axes.push(u);
+                    push_axis(u);
                 }
                 if let Ok(u) = normalize(cross(pts[i].1, pts[j].1)) {
-                    candidate_axes.push(u);
+                    push_axis(u);
                 }
             }
         }
@@ -236,6 +244,26 @@ where
     F: Fn([f64; 3]) -> [f64; 3],
 {
     let t2 = thresh * thresh;
+    // Fast radial-sorted lookup for larger molecules (isometries preserve ||p|| within thresh).
+    if pts.len() > 24 {
+        let mut by_r: Vec<(f64, u8, [f64; 3])> = pts
+            .iter()
+            .map(|&(z, p)| (norm(p), z, p))
+            .collect();
+        by_r.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        return by_r.iter().all(|&(r, z, p)| {
+            let q = f(p);
+            let lo = by_r.partition_point(|x| x.0 < r - thresh);
+            let hi = by_r.partition_point(|x| x.0 <= r + thresh);
+            by_r[lo..hi].iter().any(|&( _, z2, p2)| {
+                if z != z2 {
+                    return false;
+                }
+                let d = sub(q, p2);
+                dot(d, d) <= t2
+            })
+        });
+    }
     pts.iter().all(|&(z, p)| {
         let q = f(p);
         pts.iter().any(|&(z2, p2)| {

@@ -12,14 +12,16 @@ fn main() -> eframe::Result<()> {
 
     let initial_file: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
 
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoVsync;
+    wgpu_options.surface.desired_maximum_frame_latency = Some(1);
+
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("OpenMV — Open Molecular Workbench")
             .with_inner_size([1440.0, 900.0]),
-        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            ..Default::default()
-        },
+        wgpu_options,
         depth_buffer: 32,
         ..Default::default()
     };

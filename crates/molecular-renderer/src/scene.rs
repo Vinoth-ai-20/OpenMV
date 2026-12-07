@@ -1,5 +1,7 @@
 //! Converts Molecule state + DisplayOptions into GPU impostor & line buffers, plus ray picking.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec3, Vec4};
 use molecule_core::Element;
@@ -81,8 +83,16 @@ impl SurfaceRenderMesh {
     }
 }
 
+static NEXT_SCENE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[must_use]
+pub fn next_scene_id() -> u64 {
+    NEXT_SCENE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RenderScene {
+    pub scene_id: u64,
     pub spheres: Vec<SphereInstance>,
     pub cylinders: Vec<CylinderInstance>,
     pub lines: Vec<LineVertex>,
@@ -162,6 +172,10 @@ impl RenderScene {
         };
 
         let mut atom_colors = Vec::with_capacity(mol.atoms.len());
+        let mut atom_positions = Vec::with_capacity(mol.atoms.len());
+        let mut atom_visible_flags = Vec::with_capacity(mol.atoms.len());
+        let mut atom_styles = Vec::with_capacity(mol.atoms.len());
+
         for (i, atom) in mol.atoms.iter().enumerate() {
             let mut color = resolve_atom_color(atom, opts.color_scheme, opts.charge_color_range);
             if mol.selection.contains(i) {
@@ -173,11 +187,16 @@ impl RenderScene {
                 ];
             }
             atom_colors.push(color);
+            let pos = atom_pos(i);
+            atom_positions.push(pos);
+            let vis = atom_visible(i);
+            atom_visible_flags.push(vis);
+            let eff_style = effective_atom_style(i);
+            atom_styles.push(eff_style);
 
-            if !atom_visible(i) {
+            if !vis {
                 continue;
             }
-            let pos = atom_pos(i);
             min_p = min_p.min(pos);
             max_p = max_p.max(pos);
 
@@ -186,7 +205,7 @@ impl RenderScene {
                 continue;
             }
 
-            let radius = match effective_atom_style(i) {
+            let radius = match eff_style {
                 DisplayStyle::BallAndStick => (atom.element().vdw_radius() as f32 * 0.24).max(0.20),
                 DisplayStyle::SpaceFill => atom.element().vdw_radius() as f32,
                 DisplayStyle::Tube => 0.16,
@@ -201,11 +220,11 @@ impl RenderScene {
         }
 
         for bond in &mol.bonds {
-            if !atom_visible(bond.a) || !atom_visible(bond.b) {
+            if !atom_visible_flags[bond.a] || !atom_visible_flags[bond.b] {
                 continue;
             }
-            let style_a = effective_atom_style(bond.a);
-            let style_b = effective_atom_style(bond.b);
+            let style_a = atom_styles[bond.a];
+            let style_b = atom_styles[bond.b];
             if style_a == DisplayStyle::SpaceFill && style_b == DisplayStyle::SpaceFill {
                 continue;
             }
@@ -215,8 +234,8 @@ impl RenderScene {
                 _ => 0.095,
             };
 
-            let pa = atom_pos(bond.a);
-            let pb = atom_pos(bond.b);
+            let pa = atom_positions[bond.a];
+            let pb = atom_positions[bond.b];
             let ca = atom_colors[bond.a];
             let cb = atom_colors[bond.b];
 
@@ -295,6 +314,33 @@ impl RenderScene {
             (Vec3::ZERO, 3.0)
         };
 
+        // Optional XY Reference Plane grid (z = 0, centered on XY origin in 1 A increments)
+        if opts.show_xy_plane {
+            let extent = radius.ceil().clamp(6.0, 24.0) as i32;
+            let z = 0.0_f32;
+            let f_ext = extent as f32;
+            for i in -extent..=extent {
+                let f = i as f32;
+                let (x_col, y_col) = if i == 0 {
+                    ([0.88, 0.34, 0.34, 0.85], [0.34, 0.84, 0.42, 0.85])
+                } else {
+                    let major = i % 5 == 0;
+                    let c = if major {
+                        [0.42, 0.48, 0.58, 0.50]
+                    } else {
+                        [0.30, 0.35, 0.44, 0.30]
+                    };
+                    (c, c)
+                };
+                // Line parallel to X at y = f
+                lines.push(LineVertex { position: [-f_ext, f, z], color: x_col });
+                lines.push(LineVertex { position: [f_ext, f, z], color: x_col });
+                // Line parallel to Y at x = f
+                lines.push(LineVertex { position: [f, -f_ext, z], color: y_col });
+                lines.push(LineVertex { position: [f, f_ext, z], color: y_col });
+            }
+        }
+
         // Dipole moment arrow
         if opts.show_dipole_vector
             && let Some(dip) = dipole_debye {
@@ -309,18 +355,19 @@ impl RenderScene {
         if opts.show_displacement_vectors
             && let Some(vecs) = vib_vectors {
                 for (i, v) in vecs.iter().enumerate() {
-                    if i >= mol.atoms.len() || !atom_visible(i) {
+                    if i >= mol.atoms.len() || !atom_visible_flags[i] {
                         continue;
                     }
                     let dv = Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32) * 1.8;
                     if dv.length_squared() > 0.002 {
-                        let p = atom_pos(i);
+                        let p = atom_positions[i];
                         push_arrow(&mut lines, p, p + dv, [0.15, 0.90, 0.95, 1.0]);
                     }
                 }
             }
 
         Self {
+            scene_id: next_scene_id(),
             spheres,
             cylinders,
             lines,
@@ -341,6 +388,7 @@ impl RenderScene {
                 color: seg.color,
             });
         }
+        self.scene_id = next_scene_id();
     }
 
     pub fn add_surface(&mut self, surf: SurfaceRenderMesh) {
@@ -367,6 +415,7 @@ impl RenderScene {
         } else if !surf.indices.is_empty() {
             self.surfaces.push(surf);
         }
+        self.scene_id = next_scene_id();
     }
 }
 

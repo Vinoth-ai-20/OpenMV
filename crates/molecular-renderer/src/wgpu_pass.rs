@@ -25,6 +25,7 @@ struct CameraUniform {
 struct SlotGpuBuffers {
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    uploaded_scene_id: u64,
     sphere_buf: wgpu::Buffer,
     sphere_count: u32,
     cyl_buf: wgpu::Buffer,
@@ -71,6 +72,7 @@ impl SlotGpuBuffers {
         Self {
             camera_buffer,
             camera_bind_group,
+            uploaded_scene_id: 0,
             sphere_buf: empty_buf("sphere_instances", wgpu::BufferUsages::VERTEX),
             sphere_count: 0,
             cyl_buf: empty_buf("cyl_instances", wgpu::BufferUsages::VERTEX),
@@ -96,6 +98,11 @@ pub struct MoleculeRendererResources {
     surface_alpha_back_pipeline: wgpu::RenderPipeline,
     surface_alpha_front_pipeline: wgpu::RenderPipeline,
     slots: HashMap<u64, SlotGpuBuffers>,
+    scratch_lines: Vec<LineVertex>,
+    scratch_solid_verts: Vec<SurfaceVertex>,
+    scratch_solid_indices: Vec<u32>,
+    scratch_alpha_verts: Vec<SurfaceVertex>,
+    scratch_alpha_indices: Vec<u32>,
 }
 
 impl MoleculeRendererResources {
@@ -355,7 +362,16 @@ impl MoleculeRendererResources {
             surface_alpha_back_pipeline,
             surface_alpha_front_pipeline,
             slots: HashMap::new(),
+            scratch_lines: Vec::new(),
+            scratch_solid_verts: Vec::new(),
+            scratch_solid_indices: Vec::new(),
+            scratch_alpha_verts: Vec::new(),
+            scratch_alpha_indices: Vec::new(),
         }
+    }
+
+    pub fn remove_slot(&mut self, slot_id: u64) {
+        self.slots.remove(&slot_id);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -393,11 +409,19 @@ impl MoleculeRendererResources {
         fog_color_density: [f32; 4],
         clip_params: [f32; 4],
     ) {
-        let bgl = &self.bind_group_layout;
-        let slot = self
-            .slots
+        let Self {
+            bind_group_layout,
+            slots,
+            scratch_lines,
+            scratch_solid_verts,
+            scratch_solid_indices,
+            scratch_alpha_verts,
+            scratch_alpha_indices,
+            ..
+        } = self;
+        let slot = slots
             .entry(slot_id)
-            .or_insert_with(|| SlotGpuBuffers::new(device, bgl));
+            .or_insert_with(|| SlotGpuBuffers::new(device, bind_group_layout));
 
         let aspect = (viewport_size[0] / viewport_size[1].max(1.0)).max(0.01);
         let cam_uni = CameraUniform {
@@ -407,6 +431,10 @@ impl MoleculeRendererResources {
             clip_params,
         };
         queue.write_buffer(&slot.camera_buffer, 0, bytemuck::bytes_of(&cam_uni));
+
+        if scene.scene_id != 0 && slot.uploaded_scene_id == scene.scene_id {
+            return;
+        }
 
         slot.sphere_count = scene.spheres.len() as u32;
         upload_or_grow(
@@ -428,19 +456,20 @@ impl MoleculeRendererResources {
             wgpu::BufferUsages::VERTEX,
         );
 
-        let mut combined_lines = scene.lines.clone();
-        let mut solid_verts: Vec<SurfaceVertex> = Vec::new();
-        let mut solid_indices: Vec<u32> = Vec::new();
-        let mut alpha_verts: Vec<SurfaceVertex> = Vec::new();
-        let mut alpha_indices: Vec<u32> = Vec::new();
+        scratch_lines.clear();
+        scratch_lines.extend_from_slice(&scene.lines);
+        scratch_solid_verts.clear();
+        scratch_solid_indices.clear();
+        scratch_alpha_verts.clear();
+        scratch_alpha_indices.clear();
 
         for surf in &scene.surfaces {
             match surf.mode {
                 SurfaceDisplayMode::Solid => {
-                    append_indexed_mesh(&mut solid_verts, &mut solid_indices, surf);
+                    append_indexed_mesh(scratch_solid_verts, scratch_solid_indices, surf);
                 }
                 SurfaceDisplayMode::Transparent(_) => {
-                    append_indexed_mesh(&mut alpha_verts, &mut alpha_indices, surf);
+                    append_indexed_mesh(scratch_alpha_verts, scratch_alpha_indices, surf);
                 }
                 SurfaceDisplayMode::Wireframe => {
                     for tri in surf.indices.as_chunks::<3>().0 {
@@ -449,11 +478,11 @@ impl MoleculeRendererResources {
                         let Some(v1) = surf.vertices.get(i1) else { continue };
                         let Some(v2) = surf.vertices.get(i2) else { continue };
                         for (a, b) in [(v0, v1), (v1, v2), (v2, v0)] {
-                            combined_lines.push(LineVertex {
+                            scratch_lines.push(LineVertex {
                                 position: a.position,
                                 color: [a.color[0], a.color[1], a.color[2], 0.9],
                             });
-                            combined_lines.push(LineVertex {
+                            scratch_lines.push(LineVertex {
                                 position: b.position,
                                 color: [b.color[0], b.color[1], b.color[2], 0.9],
                             });
@@ -463,22 +492,22 @@ impl MoleculeRendererResources {
             }
         }
 
-        slot.line_count = combined_lines.len() as u32;
+        slot.line_count = scratch_lines.len() as u32;
         upload_or_grow(
             device,
             queue,
             &mut slot.line_buf,
-            bytemuck::cast_slice(&combined_lines),
+            bytemuck::cast_slice(scratch_lines),
             "line_vertices",
             wgpu::BufferUsages::VERTEX,
         );
 
-        slot.solid_index_count = solid_indices.len() as u32;
+        slot.solid_index_count = scratch_solid_indices.len() as u32;
         upload_or_grow(
             device,
             queue,
             &mut slot.solid_vbuf,
-            bytemuck::cast_slice(&solid_verts),
+            bytemuck::cast_slice(scratch_solid_verts),
             "solid_surface_verts",
             wgpu::BufferUsages::VERTEX,
         );
@@ -486,17 +515,17 @@ impl MoleculeRendererResources {
             device,
             queue,
             &mut slot.solid_ibuf,
-            bytemuck::cast_slice(&solid_indices),
+            bytemuck::cast_slice(scratch_solid_indices),
             "solid_surface_indices",
             wgpu::BufferUsages::INDEX,
         );
 
-        slot.alpha_index_count = alpha_indices.len() as u32;
+        slot.alpha_index_count = scratch_alpha_indices.len() as u32;
         upload_or_grow(
             device,
             queue,
             &mut slot.alpha_vbuf,
-            bytemuck::cast_slice(&alpha_verts),
+            bytemuck::cast_slice(scratch_alpha_verts),
             "alpha_surface_verts",
             wgpu::BufferUsages::VERTEX,
         );
@@ -504,10 +533,11 @@ impl MoleculeRendererResources {
             device,
             queue,
             &mut slot.alpha_ibuf,
-            bytemuck::cast_slice(&alpha_indices),
+            bytemuck::cast_slice(scratch_alpha_indices),
             "alpha_surface_indices",
             wgpu::BufferUsages::INDEX,
         );
+        slot.uploaded_scene_id = scene.scene_id;
     }
 
     pub fn draw(&self, render_pass: &mut wgpu::RenderPass<'_>) {
@@ -569,15 +599,18 @@ fn upload_or_grow(
     if bytes.is_empty() {
         return;
     }
-    if buf.size() < bytes.len() as u64 {
-        *buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let req = bytes.len() as u64;
+    if buf.size() < req {
+        // Round capacity up geometrically (4-byte aligned) to avoid per-atom GPU reallocation.
+        let cap = ((req + req / 2).max(256) + 3) & !3;
+        *buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            contents: bytes,
+            size: cap,
             usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-    } else {
-        queue.write_buffer(buf, 0, bytes);
     }
+    queue.write_buffer(buf, 0, bytes);
 }
 
 fn append_indexed_mesh(

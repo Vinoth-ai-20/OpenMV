@@ -48,6 +48,7 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
                 vp.options.style = state.prefs.display.default_style;
                 vp.options.show_hydrogens = state.prefs.display.show_hydrogens;
                 vp.options.show_dummy_atoms = state.prefs.display.show_dummy_atoms;
+                vp.options.show_xy_plane = state.prefs.display.show_xy_plane;
                 if !state.prefs.workspace_layout.sync_viewport_bg_with_theme {
                     vp.options.background_rgb = state.prefs.display.background_rgb;
                 }
@@ -137,17 +138,31 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
                     &mut state.prefs.workspace_layout.show_floating_hud,
                     "Show Translucent 3D Viewport HUD & Floating SmartSlide",
                 );
+                cols[1].separator();
+                cols[1].strong("Separate OS Tool Windows");
                 cols[1].checkbox(
-                    &mut state.prefs.workspace_layout.show_left_dock,
-                    "Show Left Builder Dock (Ctrl+B)",
+                    &mut state.win_log_viewer_open,
+                    "Log & Output Viewer Window (Ctrl+L)",
                 );
                 cols[1].checkbox(
-                    &mut state.prefs.workspace_layout.show_right_dock,
-                    "Show Right Inspector Dock (Ctrl+Alt+B)",
+                    &mut state.win_builder_open,
+                    "Molecule Builder & Periodic Table Window (Ctrl+B)",
                 );
                 cols[1].checkbox(
-                    &mut state.prefs.workspace_layout.show_bottom_dock,
-                    "Show Bottom Results Dock (Ctrl+Shift+J)",
+                    &mut state.win_calc_setup_open,
+                    "Calculation Setup Window (Ctrl+G)",
+                );
+                cols[1].checkbox(
+                    &mut state.win_atom_list_open,
+                    "Atom List Editor Window (Ctrl+Shift+A)",
+                );
+                cols[1].checkbox(
+                    &mut state.win_job_manager_open,
+                    "Job Manager & Cluster Window (Ctrl+J)",
+                );
+                cols[1].checkbox(
+                    &mut state.win_help_open,
+                    "Help & Interactive Tutorials Window (F1)",
                 );
             }
             PrefsCategory::DisplayFormat => {
@@ -179,8 +194,9 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
                 }
                 cols[1].checkbox(&mut d.show_hydrogens, "Show Hydrogens");
                 cols[1].checkbox(&mut d.show_dummy_atoms, "Show Dummy / Tv Atoms");
+                cols[1].checkbox(&mut d.show_xy_plane, "Show XY Reference Plane Grid");
                 cols[1].checkbox(&mut d.depth_cue_fog, "Use Fog to Improve Depth Perception");
-                cols[1].checkbox(&mut d.perspective, "Perspective Projection");
+                cols[1].checkbox(&mut d.perspective, "Perspective Projection (Uncheck for Isometric)");
                 cols[1].horizontal(|ui| {
                     ui.label("Default Style:");
                     for (st, lbl) in [

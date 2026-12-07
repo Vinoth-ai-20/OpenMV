@@ -23,6 +23,7 @@ pub enum AtomLabelMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DisplayOptions {
     pub style: DisplayStyle,
     pub color_scheme: ColorScheme,
@@ -31,6 +32,7 @@ pub struct DisplayOptions {
     pub show_dummy_atoms: bool,
     pub show_bond_lengths: bool,
     pub show_unit_cell: bool,
+    pub show_xy_plane: bool,
     pub show_dipole_vector: bool,
     pub show_displacement_vectors: bool,
     pub depth_fog: bool,
@@ -52,6 +54,7 @@ impl Default for DisplayOptions {
             show_dummy_atoms: true,
             show_bond_lengths: false,
             show_unit_cell: true,
+            show_xy_plane: false,
             show_dipole_vector: true,
             show_displacement_vectors: true,
             depth_fog: true,

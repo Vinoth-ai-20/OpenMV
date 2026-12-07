@@ -66,8 +66,12 @@ struct FragOut {
 
 @fragment
 fn fs_sphere(in: SphereOut) -> FragOut {
-    let ray_dir = normalize(in.view_pos);
-    let oc = -in.view_center;
+    let is_ortho = abs(cam.proj[3][3] - 1.0) < 0.1;
+    let ray_dir = select(normalize(in.view_pos), vec3<f32>(0.0, 0.0, -1.0), is_ortho);
+    let ortho_origin = vec3<f32>(in.view_pos.xy, in.view_center.z + in.radius * 1.5);
+    let persp_shift = max(dot(in.view_center, ray_dir) - in.radius * 1.5, 0.0);
+    let ray_origin = select(ray_dir * persp_shift, ortho_origin, is_ortho);
+    let oc = ray_origin - in.view_center;
     let b = dot(oc, ray_dir);
     let c = dot(oc, oc) - in.radius * in.radius;
     let disc = b * b - c;
@@ -75,16 +79,18 @@ fn fs_sphere(in: SphereOut) -> FragOut {
     let t = -b - sqrt(disc);
     if (t <= 0.0) { discard; }
 
-    let hit_view = ray_dir * t;
+    let hit_view = ray_origin + ray_dir * t;
     let normal = normalize(hit_view - in.view_center);
-    let key_dir = normalize(vec3<f32>(0.45, 0.70, 0.55));
-    let fill_dir = normalize(vec3<f32>(-0.6, -0.25, 0.4));
-    let view_dir = normalize(-hit_view);
+    let key_dir = normalize(vec3<f32>(0.42, 0.72, 0.56));
+    let fill_dir = normalize(vec3<f32>(-0.62, -0.25, 0.38));
+    let view_dir = select(normalize(-hit_view), vec3<f32>(0.0, 0.0, 1.0), is_ortho);
     let half_vec = normalize(key_dir + view_dir);
 
-    let diff = max(dot(normal, key_dir), 0.0) * 0.78 + max(dot(normal, fill_dir), 0.0) * 0.22;
-    let spec = pow(max(dot(normal, half_vec), 0.0), 48.0) * 0.45;
-    let shaded = apply_clip_and_fog(hit_view, in.color.rgb * (0.16 + diff) + vec3<f32>(spec));
+    let hemi = mix(0.14, 0.24, normal.y * 0.5 + 0.5);
+    let diff = max(dot(normal, key_dir), 0.0) * 0.78 + max(dot(normal, fill_dir), 0.0) * 0.24;
+    let spec = pow(max(dot(normal, half_vec), 0.0), 56.0) * 0.48;
+    let rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0) * 0.14;
+    let shaded = apply_clip_and_fog(hit_view, in.color.rgb * (hemi + diff) + vec3<f32>(spec + rim));
     let clip = cam.proj * vec4<f32>(hit_view, 1.0);
 
     var out: FragOut;
@@ -140,7 +146,7 @@ fn vs_cylinder(@builtin(vertex_index) vid: u32, inst: CylIn) -> CylOut {
     let ortho_up = cross(right, dir);
 
     let mid = 0.5 * (va + vb);
-    let view_pos = mid + dir * (lv.z * (len * 0.5 + r)) + right * (lv.x * r * 1.2) + ortho_up * (lv.y * r * 1.2);
+    let view_pos = mid + dir * (lv.z * (len * 0.5 + r * 1.15)) + right * (lv.x * r * 1.35) + ortho_up * (lv.y * r * 1.35);
 
     var out: CylOut;
     out.clip_pos = cam.proj * vec4<f32>(view_pos, 1.0);
@@ -155,36 +161,55 @@ fn vs_cylinder(@builtin(vertex_index) vid: u32, inst: CylIn) -> CylOut {
 
 @fragment
 fn fs_cylinder(in: CylOut) -> FragOut {
-    let ray_dir = normalize(in.view_pos);
+    let is_ortho = abs(cam.proj[3][3] - 1.0) < 0.1;
+    let ray_dir = select(normalize(in.view_pos), vec3<f32>(0.0, 0.0, -1.0), is_ortho);
     let ba = in.view_b - in.view_a;
     let baba = dot(ba, ba);
     if (baba < 1e-8) { discard; }
-    let oc = -in.view_a;
-    let bard = dot(ba, ray_dir);
-    let baoc = dot(ba, oc);
-    let k2 = baba - bard * bard;
-    let k1 = baba * dot(oc, ray_dir) - baoc * bard;
-    let k0 = baba * dot(oc, oc) - baoc * baoc - in.radius * in.radius * baba;
+    let len = sqrt(baba);
+    let u = ba / len;
 
-    var h = k1 * k1 - k2 * k0;
-    if (h < 0.0) { discard; }
-    h = sqrt(h);
-    let t = (-k1 - h) / k2;
-    if (t <= 0.0) { discard; }
-    let y = baoc + t * bard;
-    if (y < 0.0 || y > baba) { discard; }
+    // Shift ray origin close to the cylinder midpoint to eliminate f32 cancellation in ortho & far zoom.
+    let mid = 0.5 * (in.view_a + in.view_b);
+    let half_bound = len * 0.5 + in.radius * 2.0;
+    let ortho_origin = vec3<f32>(in.view_pos.xy, mid.z + half_bound);
+    let persp_shift = max(dot(mid, ray_dir) - half_bound, 0.0);
+    let ray_origin = select(ray_dir * persp_shift, ortho_origin, is_ortho);
 
-    let hit_view = ray_dir * t;
-    let proj_axis = in.view_a + ba * (y / baba);
+    let oc = ray_origin - in.view_a;
+    let du = dot(ray_dir, u);
+    let ou = dot(oc, u);
+    let a = max(1.0 - du * du, 0.0);
+    let b_h = dot(oc, ray_dir) - ou * du;
+    let c = dot(oc, oc) - ou * ou - in.radius * in.radius;
+
+    var t: f32 = 0.0;
+    var y: f32 = 0.0;
+    if (a > 1e-6) {
+        let disc = b_h * b_h - a * c;
+        if (disc < 0.0) { discard; }
+        t = (-b_h - sqrt(disc)) / a;
+        if (t <= 0.0) { discard; }
+        y = ou + t * du;
+        if (y < 0.0 || y > len) { discard; }
+    } else {
+        discard;
+    }
+
+    let hit_view = ray_origin + ray_dir * t;
+    let proj_axis = in.view_a + u * y;
     let normal = normalize(hit_view - proj_axis);
 
-    let base_color = select(in.color_b.rgb, in.color_a.rgb, y < baba * 0.5);
-    let key_dir = normalize(vec3<f32>(0.45, 0.70, 0.55));
-    let view_dir = normalize(-hit_view);
+    let base_color = select(in.color_b.rgb, in.color_a.rgb, y < len * 0.5);
+    let key_dir = normalize(vec3<f32>(0.42, 0.72, 0.56));
+    let fill_dir = normalize(vec3<f32>(-0.62, -0.25, 0.38));
+    let view_dir = select(normalize(-hit_view), vec3<f32>(0.0, 0.0, 1.0), is_ortho);
     let half_vec = normalize(key_dir + view_dir);
-    let diff = max(dot(normal, key_dir), 0.0) * 0.80;
-    let spec = pow(max(dot(normal, half_vec), 0.0), 32.0) * 0.30;
-    let shaded = apply_clip_and_fog(hit_view, base_color * (0.18 + diff) + vec3<f32>(spec));
+    let hemi = mix(0.16, 0.24, normal.y * 0.5 + 0.5);
+    let diff = max(dot(normal, key_dir), 0.0) * 0.78 + max(dot(normal, fill_dir), 0.0) * 0.22;
+    let spec = pow(max(dot(normal, half_vec), 0.0), 40.0) * 0.36;
+    let rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0) * 0.12;
+    let shaded = apply_clip_and_fog(hit_view, base_color * (hemi + diff) + vec3<f32>(spec + rim));
 
     let clip = cam.proj * vec4<f32>(hit_view, 1.0);
     var out: FragOut;

@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 
-use egui::{Align2, Color32, CornerRadius, Frame, Key, Margin, Order, RichText, Stroke, Ui};
+use egui::{Align2, Color32, CornerRadius, Frame, Key, Margin, Order, RichText, Sense, Stroke, Ui};
 use molecular_visualization::ColorScheme;
 use molecule_core::Element;
 use molecule_model::ChargeModel;
 use preferences::DisplayStyle;
 
+use crate::icons::{Icon, paint_icon};
 use crate::periodic_table_ui::PeriodicSelection;
 use crate::spectra_ui::SpectraSubTab;
 use crate::theme::ZedTokens;
@@ -192,9 +193,9 @@ pub fn build_palette_entries(state: &WorkbenchState, mode: PaletteMode) -> Vec<P
         PaletteMode::Commands => {
             let static_cmds: &[(&str, &str, &str, PaletteAction)] = &[
                 ("Theme", "Toggle Zed One Dark / One Light Theme", "Alt+T", PaletteAction::ToggleTheme),
-                ("View", "Toggle Left Builder Dock", "Ctrl+B", PaletteAction::ToggleLeftDock),
-                ("View", "Toggle Right Inspector Dock", "Ctrl+Alt+B", PaletteAction::ToggleRightDock),
-                ("View", "Toggle Bottom Results Dock", "Ctrl+J", PaletteAction::ToggleBottomDock),
+                ("Windows", "Toggle Molecule Builder & Periodic Table Window", "Ctrl+B", PaletteAction::ToggleLeftDock),
+                ("Windows", "Toggle Summary Inspector Window", "Ctrl+Alt+B", PaletteAction::ToggleRightDock),
+                ("Windows", "Toggle Results & Spectra Window", "Ctrl+Shift+J", PaletteAction::ToggleBottomDock),
                 ("View", "Toggle Floating Viewport HUD", "", PaletteAction::ToggleFloatingHud),
                 ("File", "New Molecule Group", "Ctrl+N", PaletteAction::NewGroup),
                 ("File", "Open Structure / Log / Fchk / Cube...", "Ctrl+O", PaletteAction::OpenFile),
@@ -294,20 +295,21 @@ pub fn build_palette_entries(state: &WorkbenchState, mode: PaletteMode) -> Vec<P
     entries
 }
 
-fn dock_panel_catalog() -> [(DockTab, &'static str); 13] {
+fn dock_panel_catalog() -> [(DockTab, &'static str); 14] {
     [
-        (DockTab::BuilderPalette, "Builder & Molecule Groups"),
+        (DockTab::BuilderPalette, "Molecule Builder & Periodic Table (Window)"),
+        (DockTab::AtomListEditor, "Atom List Editor (Separate Window)"),
         (DockTab::StructureEditors, "Structure Editors (Z-Matrix / Redundant / PBC)"),
         (DockTab::SurfacesAndContours, "Surfaces & 2D Contours"),
         (DockTab::MoEditor, "Molecular Orbital (MO) Editor"),
         (DockTab::CalcSetup, "Calculation Setup (Gaussian / ORCA / OpenQC)"),
-        (DockTab::CurrentJobs, "Current Jobs & Engine Paths"),
+        (DockTab::CurrentJobs, "Job Manager & Cluster Backends (Window)"),
         (DockTab::InspectorAndGjf, "Summary Inspector & .gjf Deck"),
         (DockTab::ResultsAndSpectra, "Results & Spectra (IR / NMR / UV-Vis)"),
         (DockTab::Graph3D, "3D Results Visualizer (PES / Waterfall)"),
         (DockTab::MoleculeGroupTable, "Molecule Group Table"),
-        (DockTab::ViewFile, "View / Edit Active File"),
-        (DockTab::Preferences, "Preferences & Theme"),
+        (DockTab::ViewFile, "Log & Output Viewer (File)"),
+        (DockTab::Preferences, "OpenMV Preferences (Window)"),
         (DockTab::HelpTutorial, "Reference Guide & Tutorials (F1)"),
     ]
 }
@@ -479,6 +481,21 @@ fn draw_palette_row(
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                let icon = match entry.category.as_str() {
+                    "Theme" => Icon::ThemeToggle,
+                    "File" | "Recent" | "Related" => Icon::FileOpen,
+                    "Edit" => Icon::Cut,
+                    "Tools" => Icon::SelectClick,
+                    "Builder" | "Fragment" => Icon::BuildAtom,
+                    "Element" => Icon::PeriodicTable,
+                    "View" => Icon::Orbit,
+                    "Windows" | "Panel" => Icon::WindowLayout,
+                    "Calculate" | "Scheme" => Icon::JobCluster,
+                    "Results" => Icon::Spectra,
+                    _ => Icon::QuickGo,
+                };
+                let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                paint_icon(ui.painter(), icon_rect, icon, tokens.text_accent);
                 ui.label(
                     RichText::new(format!("[{}]", entry.category))
                         .monospace()

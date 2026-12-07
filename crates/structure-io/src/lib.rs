@@ -22,70 +22,81 @@ pub enum StructureIoError {
 
 /// Parses single-frame or multi-frame `.xyz` text into a `MoleculeGroup`.
 pub fn parse_xyz(text: &str, group_name: &str) -> Result<MoleculeGroup, StructureIoError> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut cursor = 0usize;
+    let mut lines = text.lines().enumerate();
     let mut frames = Vec::new();
     let mut frame_id = 1u64;
 
-    while cursor < lines.len() {
-        while cursor < lines.len() && lines[cursor].trim().is_empty() {
-            cursor += 1;
+    loop {
+        let mut natoms_entry = None;
+        for (idx, line) in lines.by_ref() {
+            let t = line.trim();
+            if !t.is_empty() {
+                natoms_entry = Some((idx + 1, t));
+                break;
+            }
         }
-        if cursor >= lines.len() {
+        let Some((count_line_no, count_str)) = natoms_entry else {
             break;
-        }
-        let natoms: usize = lines[cursor].trim().parse().map_err(|_| StructureIoError::Parse {
-            line: cursor + 1,
+        };
+        let natoms: usize = count_str.parse().map_err(|_| StructureIoError::Parse {
+            line: count_line_no,
             reason: "expected XYZ atom count integer".into(),
         })?;
-        cursor += 1;
-        if cursor >= lines.len() {
+        let Some((_, comment_raw)) = lines.next() else {
             return Err(StructureIoError::Parse {
-                line: cursor + 1,
+                line: count_line_no + 1,
                 reason: "missing XYZ comment line".into(),
             });
-        }
-        let comment = lines[cursor].trim().to_string();
-        cursor += 1;
+        };
+        let comment = comment_raw.trim().to_string();
 
-        let mut mol = Molecule::new(frame_id, if comment.is_empty() { group_name.to_string() } else { comment.clone() });
+        let mut mol = Molecule::new(
+            frame_id,
+            if comment.is_empty() {
+                group_name.to_string()
+            } else {
+                comment.clone()
+            },
+        );
+        mol.atoms.reserve(natoms);
         mol.metadata.source_format = Some("xyz".into());
         if !comment.is_empty() {
             mol.metadata.comments.push(comment);
         }
-        for _ in 0..natoms {
-            if cursor >= lines.len() {
+        for offset in 0..natoms {
+            let Some((atom_line_no_0, raw)) = lines.next() else {
                 return Err(StructureIoError::Parse {
-                    line: cursor + 1,
+                    line: count_line_no + 2 + offset,
                     reason: "unexpected EOF inside XYZ atom block".into(),
                 });
-            }
-            let raw = lines[cursor];
-            let parts: Vec<&str> = raw.split_whitespace().collect();
-            if parts.len() < 4 {
+            };
+            let line_no = atom_line_no_0 + 1;
+            let mut parts = raw.split_whitespace();
+            let (Some(sym), Some(sx), Some(sy), Some(sz)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
                 return Err(StructureIoError::Parse {
-                    line: cursor + 1,
+                    line: line_no,
                     reason: "expected 'Element X Y Z'".into(),
                 });
-            }
-            let el = Element::from_symbol(parts[0]).map_err(|e| StructureIoError::Parse {
-                line: cursor + 1,
+            };
+            let el = Element::from_symbol(sym).map_err(|e| StructureIoError::Parse {
+                line: line_no,
                 reason: e.to_string(),
             })?;
-            let x: f64 = parts[1].parse().map_err(|_| StructureIoError::Parse {
-                line: cursor + 1,
+            let x: f64 = sx.parse().map_err(|_| StructureIoError::Parse {
+                line: line_no,
                 reason: "invalid X coordinate".into(),
             })?;
-            let y: f64 = parts[2].parse().map_err(|_| StructureIoError::Parse {
-                line: cursor + 1,
+            let y: f64 = sy.parse().map_err(|_| StructureIoError::Parse {
+                line: line_no,
                 reason: "invalid Y coordinate".into(),
             })?;
-            let z: f64 = parts[3].parse().map_err(|_| StructureIoError::Parse {
-                line: cursor + 1,
+            let z: f64 = sz.parse().map_err(|_| StructureIoError::Parse {
+                line: line_no,
                 reason: "invalid Z coordinate".into(),
             })?;
             mol.add_atom(Atom::new(el, [x, y, z]));
-            cursor += 1;
         }
         rebond(&mut mol, 0.45);
         frames.push(mol);
@@ -200,13 +211,10 @@ pub fn parse_pdb(text: &str, name: &str) -> Result<MoleculeGroup, StructureIoErr
             let idx = mol.add_atom(atom);
             serial_to_idx.insert(serial, idx);
         } else if let Some(rest) = line.strip_prefix("CONECT") {
-            let fields: Vec<u32> = rest
-                .split_whitespace()
-                .filter_map(|s| s.parse::<u32>().ok())
-                .collect();
-            if let Some(&src_serial) = fields.first()
+            let mut fields = rest.split_whitespace().filter_map(|s| s.parse::<u32>().ok());
+            if let Some(src_serial) = fields.next()
                 && let Some(&a) = serial_to_idx.get(&src_serial) {
-                    for &dst_serial in &fields[1..] {
+                    for dst_serial in fields {
                         if let Some(&b) = serial_to_idx.get(&dst_serial) {
                             let _ = mol.add_bond(a, b, BondOrder::Single);
                         }
@@ -388,36 +396,49 @@ pub fn parse_mol2(text: &str, name: &str) -> Result<MoleculeGroup, StructureIoEr
                 mol_line_idx += 1;
             }
             Section::Atom => {
-                let cols: Vec<&str> = trimmed.split_whitespace().collect();
-                if cols.len() < 6 {
+                let mut cols = trimmed.split_whitespace();
+                let (Some(_c0), Some(c1), Some(c2), Some(c3), Some(c4), Some(c5)) = (
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                ) else {
                     return Err(StructureIoError::Parse {
                         line: line_no + 1,
                         reason: "invalid MOL2 ATOM line".into(),
                     });
-                }
-                let x: f64 = cols[2].parse().unwrap_or(0.0);
-                let y: f64 = cols[3].parse().unwrap_or(0.0);
-                let z: f64 = cols[4].parse().unwrap_or(0.0);
-                let type_sym = cols[5].split('.').next().unwrap_or(cols[1]);
+                };
+                let x: f64 = c2.parse().unwrap_or(0.0);
+                let y: f64 = c3.parse().unwrap_or(0.0);
+                let z: f64 = c4.parse().unwrap_or(0.0);
+                let type_sym = c5.split('.').next().unwrap_or(c1);
                 let el = Element::from_symbol(type_sym).unwrap_or(Element::C);
                 let mut atom = Atom::new(el, [x, y, z]);
-                if let Some(q_str) = cols.get(8)
+                let _c6 = cols.next();
+                let _c7 = cols.next();
+                if let Some(q_str) = cols.next()
                     && let Ok(q) = q_str.parse::<f64>() {
                         atom.partial_charges.insert(molecule_model::ChargeModel::User, q);
                     }
                 mol.add_atom(atom);
             }
             Section::Bond => {
-                let cols: Vec<&str> = trimmed.split_whitespace().collect();
-                if cols.len() >= 4
-                    && let (Ok(a), Ok(b)) = (cols[1].parse::<usize>(), cols[2].parse::<usize>())
+                let mut cols = trimmed.split_whitespace();
+                if let (Some(_c0), Some(c1), Some(c2), Some(c3)) =
+                    (cols.next(), cols.next(), cols.next(), cols.next())
+                    && let (Ok(a), Ok(b)) = (c1.parse::<usize>(), c2.parse::<usize>())
                         && a >= 1 && b >= 1 {
-                            let order = match cols[3].to_ascii_lowercase().as_str() {
-                                "1" => BondOrder::Single,
-                                "2" => BondOrder::Double,
-                                "3" => BondOrder::Triple,
-                                "ar" | "am" => BondOrder::Aromatic,
-                                _ => BondOrder::Single,
+                            let order = if c3.eq_ignore_ascii_case("ar") || c3.eq_ignore_ascii_case("am") {
+                                BondOrder::Aromatic
+                            } else {
+                                match c3 {
+                                    "1" => BondOrder::Single,
+                                    "2" => BondOrder::Double,
+                                    "3" => BondOrder::Triple,
+                                    _ => BondOrder::Single,
+                                }
                             };
                             let _ = mol.add_bond(a - 1, b - 1, order);
                         }

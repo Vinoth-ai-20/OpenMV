@@ -51,9 +51,9 @@ impl Default for WorkspaceLayoutPrefs {
             theme_mode: ThemeMode::OneDark,
             custom_theme_path: None,
             density: UiDensity::Compact,
-            show_left_dock: true,
-            show_right_dock: true,
-            show_bottom_dock: true,
+            show_left_dock: false,
+            show_right_dock: false,
+            show_bottom_dock: false,
             show_floating_hud: true,
             sync_viewport_bg_with_theme: true,
         }
@@ -71,11 +71,13 @@ pub enum DisplayStyle {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DisplayPreferences {
     pub default_style: DisplayStyle,
     pub show_hydrogens: bool,
     pub show_dummy_atoms: bool,
     pub show_labels: bool,
+    pub show_xy_plane: bool,
     pub background_rgb: [f32; 3],
     pub depth_cue_fog: bool,
     pub perspective: bool,
@@ -88,9 +90,10 @@ impl Default for DisplayPreferences {
             show_hydrogens: true,
             show_dummy_atoms: true,
             show_labels: false,
+            show_xy_plane: false,
             background_rgb: [0.125, 0.141, 0.169],
             depth_cue_fog: true,
-            perspective: true,
+            perspective: false,
         }
     }
 }

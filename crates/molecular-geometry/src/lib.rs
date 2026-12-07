@@ -492,4 +492,17 @@ mod tests {
         assert_eq!(centers.len(), 1);
         assert!(centers[0].1 == 'R' || centers[0].1 == 'S');
     }
+
+    #[test]
+    fn clean_large_spatial_grid_relaxes_steric_clashes() {
+        let mut mol = Molecule::new(3, "Large Clash Cluster");
+        for i in 0..64 {
+            // Place 64 carbons in a crowded line (0.7 A spacing, below vdw clash cutoff)
+            mol.add_atom(Atom::new(Element::C, [i as f64 * 0.7, (i % 3) as f64 * 0.1, 0.0]));
+        }
+        let d0 = distance(mol.atoms[0].position, mol.atoms[1].position);
+        clean_structure(&mut mol, 80);
+        let d1 = distance(mol.atoms[0].position, mol.atoms[1].position);
+        assert!(d1 > d0, "expected steric repulsion to separate clashing atoms: {d0} -> {d1}");
+    }
 }

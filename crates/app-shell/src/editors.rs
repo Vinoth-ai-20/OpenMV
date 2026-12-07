@@ -115,88 +115,131 @@ fn commit_molecule_edit(state: &mut WorkbenchState, label: &str, next: Molecule)
     }
 }
 
-fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
-    let Some(mol_orig) = state.active_molecule().cloned() else {
-        ui.label("No active molecule.");
-        return;
-    };
-    let mut edited: Option<(&str, Molecule)> = None;
+pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
+    enum AtomListOp {
+        ClearSelection,
+        ToggleSelection(usize),
+        SetCoord(usize, usize, f64),
+        SetFreeze(usize, bool),
+        CycleOniom(usize),
+    }
 
-    TableBuilder::new(ui)
-        .striped(true)
-        .column(Column::auto().at_least(32.0))
-        .column(Column::auto().at_least(36.0))
-        .column(Column::auto().at_least(68.0))
-        .column(Column::auto().at_least(68.0))
-        .column(Column::auto().at_least(68.0))
-        .column(Column::auto().at_least(54.0))
-        .column(Column::remainder())
-        .header(20.0, |mut h| {
-            h.col(|ui| { ui.strong("#"); });
-            h.col(|ui| { ui.strong("El"); });
-            h.col(|ui| { ui.strong("X (Å)"); });
-            h.col(|ui| { ui.strong("Y (Å)"); });
-            h.col(|ui| { ui.strong("Z (Å)"); });
-            h.col(|ui| { ui.strong("Frz"); });
-            h.col(|ui| { ui.strong("ONIOM"); });
-        })
-        .body(|body| {
-            body.rows(20.0, mol_orig.atoms.len(), |mut row| {
-                let idx = row.index();
-                let atom = &mol_orig.atoms[idx];
-                row.col(|ui| {
-                    let selected = mol_orig.selection.contains(idx);
-                    if ui.selectable_label(selected, format!("{}", idx + 1)).clicked() {
-                        let mut next = mol_orig.clone();
-                        next.selection.toggle(idx);
-                        edited = Some(("Toggle Selection", next));
-                    }
-                });
-                row.col(|ui| { ui.label(atom.kind.symbol()); });
-                for axis in 0..3 {
+    let mut pending_op: Option<AtomListOp> = None;
+    {
+        let Some(mol_orig) = state.active_molecule() else {
+            ui.label("No active molecule.");
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "Atoms: {} | Bonds: {} | Selected: {}",
+                mol_orig.atoms.len(),
+                mol_orig.bonds.len(),
+                mol_orig.selection.atoms.len()
+            ));
+            if !mol_orig.selection.atoms.is_empty() && ui.small_button("Clear Selection").clicked() {
+                pending_op = Some(AtomListOp::ClearSelection);
+            }
+        });
+        ui.separator();
+
+        TableBuilder::new(ui)
+            .striped(true)
+            .column(Column::auto().at_least(32.0))
+            .column(Column::auto().at_least(36.0))
+            .column(Column::auto().at_least(68.0))
+            .column(Column::auto().at_least(68.0))
+            .column(Column::auto().at_least(68.0))
+            .column(Column::auto().at_least(54.0))
+            .column(Column::remainder())
+            .header(20.0, |mut h| {
+                h.col(|ui| { ui.strong("#"); });
+                h.col(|ui| { ui.strong("El"); });
+                h.col(|ui| { ui.strong("X (Å)"); });
+                h.col(|ui| { ui.strong("Y (Å)"); });
+                h.col(|ui| { ui.strong("Z (Å)"); });
+                h.col(|ui| { ui.strong("Frz"); });
+                h.col(|ui| { ui.strong("ONIOM"); });
+            })
+            .body(|body| {
+                body.rows(20.0, mol_orig.atoms.len(), |mut row| {
+                    let idx = row.index();
+                    let atom = &mol_orig.atoms[idx];
                     row.col(|ui| {
-                        let mut val = atom.position[axis];
-                        if ui
-                            .add(egui::DragValue::new(&mut val).speed(0.01).max_decimals(4))
-                            .changed()
-                        {
-                            let mut next = mol_orig.clone();
-                            next.atoms[idx].position[axis] = val;
-                            edited = Some(("Edit Atom Coordinate", next));
+                        let selected = mol_orig.selection.contains(idx);
+                        if ui.selectable_label(selected, format!("{}", idx + 1)).clicked() {
+                            pending_op = Some(AtomListOp::ToggleSelection(idx));
                         }
                     });
-                }
-                row.col(|ui| {
-                    let mut frz = atom.frozen == FreezeState::Frozen;
-                    if ui.checkbox(&mut frz, "").changed() {
-                        let mut next = mol_orig.clone();
-                        next.atoms[idx].frozen = if frz { FreezeState::Frozen } else { FreezeState::Free };
-                        edited = Some(("Toggle Freeze", next));
+                    row.col(|ui| { ui.label(atom.kind.symbol()); });
+                    for (axis, &orig_val) in atom.position.iter().enumerate() {
+                        row.col(|ui| {
+                            let mut val = orig_val;
+                            if ui
+                                .add(egui::DragValue::new(&mut val).speed(0.01).max_decimals(4))
+                                .changed()
+                            {
+                                pending_op = Some(AtomListOp::SetCoord(idx, axis, val));
+                            }
+                        });
                     }
-                });
-                row.col(|ui| {
-                    let label = match atom.oniom_layer {
-                        Some(OniomLayer::High) => "H",
-                        Some(OniomLayer::Medium) => "M",
-                        Some(OniomLayer::Low) => "L",
-                        None => "-",
-                    };
-                    if ui.small_button(label).clicked() {
-                        let mut next = mol_orig.clone();
-                        next.atoms[idx].oniom_layer = match atom.oniom_layer {
-                            None => Some(OniomLayer::High),
-                            Some(OniomLayer::High) => Some(OniomLayer::Medium),
-                            Some(OniomLayer::Medium) => Some(OniomLayer::Low),
-                            Some(OniomLayer::Low) => None,
+                    row.col(|ui| {
+                        let mut frz = atom.frozen == FreezeState::Frozen;
+                        if ui.checkbox(&mut frz, "").changed() {
+                            pending_op = Some(AtomListOp::SetFreeze(idx, frz));
+                        }
+                    });
+                    row.col(|ui| {
+                        let label = match atom.oniom_layer {
+                            Some(OniomLayer::High) => "H",
+                            Some(OniomLayer::Medium) => "M",
+                            Some(OniomLayer::Low) => "L",
+                            None => "-",
                         };
-                        edited = Some(("Cycle ONIOM Layer", next));
-                    }
+                        if ui.small_button(label).clicked() {
+                            pending_op = Some(AtomListOp::CycleOniom(idx));
+                        }
+                    });
                 });
             });
-        });
+    }
 
-    if let Some((label, next)) = edited {
-        commit_molecule_edit(state, label, next);
+    if let Some(op) = pending_op {
+        match op {
+            AtomListOp::ClearSelection => {
+                if let Some(m) = state.active_molecule_mut() {
+                    m.selection.clear();
+                }
+            }
+            AtomListOp::ToggleSelection(idx) => {
+                if let Some(m) = state.active_molecule_mut() {
+                    m.selection.toggle(idx);
+                }
+            }
+            AtomListOp::SetCoord(idx, axis, val) => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    next.atoms[idx].position[axis] = val;
+                    commit_molecule_edit(state, "Edit Atom Coordinate", next);
+                }
+            }
+            AtomListOp::SetFreeze(idx, frz) => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    next.atoms[idx].frozen = if frz { FreezeState::Frozen } else { FreezeState::Free };
+                    commit_molecule_edit(state, "Toggle Freeze", next);
+                }
+            }
+            AtomListOp::CycleOniom(idx) => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    next.atoms[idx].oniom_layer = match next.atoms[idx].oniom_layer {
+                        None => Some(OniomLayer::High),
+                        Some(OniomLayer::High) => Some(OniomLayer::Medium),
+                        Some(OniomLayer::Medium) => Some(OniomLayer::Low),
+                        Some(OniomLayer::Low) => None,
+                    };
+                    commit_molecule_edit(state, "Cycle ONIOM Layer", next);
+                }
+            }
+        }
     }
 }
 

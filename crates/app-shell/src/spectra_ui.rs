@@ -2,6 +2,8 @@
 //! SCF/Optimization convergence, TD-DFT UV-Vis, GIAO NMR, Boltzmann Mixture Editor,
 //! and FCHK Mass-Weighted Hessian Isotopologue Analyzer.
 
+use std::hash::{Hash, Hasher};
+
 use egui::Ui;
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Line, Plot, PlotPoints};
@@ -45,6 +47,10 @@ pub struct SpectraUiState {
     pub mixture: Vec<MixtureComponent>,
     pub custom_masses: Vec<f64>,
     pub isotopologue_modes: Vec<NormalMode>,
+    pub ir_cache: Option<(u64, Vec<vibration_viewer::ScaledMode>, Vec<SpectrumSeries>)>,
+    pub uv_cache: Option<(u64, SpectrumSeries)>,
+    pub nmr_cache: Option<(u64, SpectrumSeries)>,
+    pub mix_cache: Option<(u64, Vec<f64>, Option<SpectrumSeries>)>,
 }
 
 impl Default for SpectraUiState {
@@ -66,6 +72,10 @@ impl Default for SpectraUiState {
             mixture: Vec::new(),
             custom_masses: Vec::new(),
             isotopologue_modes: Vec::new(),
+            ir_cache: None,
+            uv_cache: None,
+            nmr_cache: None,
+            mix_cache: None,
         }
     }
 }
@@ -104,33 +114,50 @@ fn draw_ir_raman(ui: &mut Ui, state: &mut WorkbenchState) {
         return;
     };
 
-    let scaled = scale_modes(&log.normal_modes, state.spectra_ui.freq_scale);
-    let mut series_to_plot: Vec<SpectrumSeries> = Vec::new();
-    if !scaled.is_empty() {
-        if state.spectra_ui.show_raman {
-            series_to_plot.push(raman_spectrum_from_modes(
-                "Raman",
-                &scaled,
-                state.spectra_ui.fwhm_cm1,
-                state.spectra_ui.line_shape,
-            ));
-        } else {
-            series_to_plot.push(ir_spectrum_from_modes(
-                "Harmonic IR",
-                &scaled,
-                state.spectra_ui.fwhm_cm1,
-                state.spectra_ui.line_shape,
-            ));
-            if state.spectra_ui.show_anharmonic
-                && let Some(anh) = anharmonic_ir_from_log(
-                    log,
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    log.normal_modes.len().hash(&mut h);
+    if let Some(m) = log.normal_modes.first() {
+        m.frequency_cm1.to_bits().hash(&mut h);
+    }
+    log.anharmonic_fundamentals.len().hash(&mut h);
+    state.spectra_ui.freq_scale.to_bits().hash(&mut h);
+    state.spectra_ui.fwhm_cm1.to_bits().hash(&mut h);
+    (state.spectra_ui.line_shape as u8).hash(&mut h);
+    state.spectra_ui.show_raman.hash(&mut h);
+    state.spectra_ui.show_anharmonic.hash(&mut h);
+    let sig = h.finish();
+
+    if state.spectra_ui.ir_cache.as_ref().is_none_or(|(s, _, _)| *s != sig) {
+        let scaled = scale_modes(&log.normal_modes, state.spectra_ui.freq_scale);
+        let mut series_to_plot: Vec<SpectrumSeries> = Vec::new();
+        if !scaled.is_empty() {
+            if state.spectra_ui.show_raman {
+                series_to_plot.push(raman_spectrum_from_modes(
+                    "Raman",
+                    &scaled,
                     state.spectra_ui.fwhm_cm1,
                     state.spectra_ui.line_shape,
-                ) {
-                    series_to_plot.push(anh);
-                }
+                ));
+            } else {
+                series_to_plot.push(ir_spectrum_from_modes(
+                    "Harmonic IR",
+                    &scaled,
+                    state.spectra_ui.fwhm_cm1,
+                    state.spectra_ui.line_shape,
+                ));
+                if state.spectra_ui.show_anharmonic
+                    && let Some(anh) = anharmonic_ir_from_log(
+                        log,
+                        state.spectra_ui.fwhm_cm1,
+                        state.spectra_ui.line_shape,
+                    ) {
+                        series_to_plot.push(anh);
+                    }
+            }
         }
+        state.spectra_ui.ir_cache = Some((sig, scaled, series_to_plot));
     }
+    let (_, ref scaled, ref series_to_plot) = *state.spectra_ui.ir_cache.as_ref().unwrap();
 
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.animate_mode, "Animate Mode");
@@ -195,7 +222,7 @@ fn draw_ir_raman(ui: &mut Ui, state: &mut WorkbenchState) {
                 .x_axis_label("Wavenumber (cm⁻¹)")
                 .y_axis_label("Intensity")
                 .show(&mut cols[1], |plot_ui| {
-                    for s in &series_to_plot {
+                    for s in series_to_plot {
                         let pts: PlotPoints<'_> = s.curve.iter().copied().collect();
                         plot_ui.line(Line::new(&s.name, pts));
                     }
@@ -241,31 +268,50 @@ fn draw_uv_vis(ui: &mut Ui, state: &mut WorkbenchState) {
         return;
     }
 
-    let uv = uv_vis_spectrum(
-        "TD-DFT UV-Vis",
-        &log.excited_states,
-        state.spectra_ui.uv_min_nm,
-        state.spectra_ui.uv_max_nm,
-        state.spectra_ui.uv_hwhm_ev,
-    );
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    log.excited_states.len().hash(&mut h);
+    if let Some(es) = log.excited_states.first() {
+        es.energy_ev.to_bits().hash(&mut h);
+    }
+    state.spectra_ui.uv_min_nm.to_bits().hash(&mut h);
+    state.spectra_ui.uv_max_nm.to_bits().hash(&mut h);
+    state.spectra_ui.uv_hwhm_ev.to_bits().hash(&mut h);
+    let sig = h.finish();
+    if state.spectra_ui.uv_cache.as_ref().is_none_or(|(s, _)| *s != sig) {
+        let uv = uv_vis_spectrum(
+            "TD-DFT UV-Vis",
+            &log.excited_states,
+            state.spectra_ui.uv_min_nm,
+            state.spectra_ui.uv_max_nm,
+            state.spectra_ui.uv_hwhm_ev,
+        );
+        state.spectra_ui.uv_cache = Some((sig, uv));
+    }
+    let uv = &state.spectra_ui.uv_cache.as_ref().unwrap().1;
 
+    let mut add_to_mix = false;
     ui.horizontal_wrapped(|ui| {
         ui.add(egui::Slider::new(&mut state.spectra_ui.uv_hwhm_ev, 0.05..=0.8).text("HWHM (eV)"));
         if ui.button("Export SVG...").clicked() {
-            export_svg_dialog(&[&uv], "UV-Vis Spectrum", &mut state.status_message);
+            export_svg_dialog(&[uv], "UV-Vis Spectrum", &mut state.status_message);
         }
         if ui.button("+ Mixture").clicked() {
-            let energy = log.scf_energies_ha.last().copied().unwrap_or(0.0);
-            state.spectra_ui.mixture.push(MixtureComponent {
-                label: format!("TD-DFT #{}", state.spectra_ui.mixture.len() + 1),
-                energy_ha: energy,
-                degeneracy: 1,
-                manual_weight: None,
-                series: uv.clone(),
-            });
+            add_to_mix = true;
         }
     });
+    if add_to_mix {
+        let energy = log.scf_energies_ha.last().copied().unwrap_or(0.0);
+        let series = uv.clone();
+        state.spectra_ui.mixture.push(MixtureComponent {
+            label: format!("TD-DFT #{}", state.spectra_ui.mixture.len() + 1),
+            energy_ha: energy,
+            degeneracy: 1,
+            manual_weight: None,
+            series,
+        });
+    }
 
+    let uv = &state.spectra_ui.uv_cache.as_ref().unwrap().1;
     Plot::new("uv_vis_plot")
         .x_axis_label("Wavelength (nm)")
         .y_axis_label("Molar Absorptivity")
@@ -293,14 +339,28 @@ fn draw_nmr(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.add(egui::Slider::new(&mut state.spectra_ui.nmr_fwhm_ppm, 0.1..=6.0).text("FWHM ppm"));
     });
 
-    let nmr = nmr_spectrum(
-        format!("{} NMR", state.spectra_ui.nmr_element),
-        &log.nmr_shieldings,
-        &state.spectra_ui.nmr_element,
-        state.spectra_ui.nmr_ref_ppm,
-        state.spectra_ui.nmr_fwhm_ppm,
-        state.spectra_ui.line_shape,
-    );
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    log.nmr_shieldings.len().hash(&mut h);
+    if let Some(sh) = log.nmr_shieldings.first() {
+        sh.isotropic_ppm.to_bits().hash(&mut h);
+    }
+    state.spectra_ui.nmr_element.hash(&mut h);
+    state.spectra_ui.nmr_ref_ppm.to_bits().hash(&mut h);
+    state.spectra_ui.nmr_fwhm_ppm.to_bits().hash(&mut h);
+    (state.spectra_ui.line_shape as u8).hash(&mut h);
+    let sig = h.finish();
+    if state.spectra_ui.nmr_cache.as_ref().is_none_or(|(s, _)| *s != sig) {
+        let nmr = nmr_spectrum(
+            format!("{} NMR", state.spectra_ui.nmr_element),
+            &log.nmr_shieldings,
+            &state.spectra_ui.nmr_element,
+            state.spectra_ui.nmr_ref_ppm,
+            state.spectra_ui.nmr_fwhm_ppm,
+            state.spectra_ui.line_shape,
+        );
+        state.spectra_ui.nmr_cache = Some((sig, nmr));
+    }
+    let nmr = &state.spectra_ui.nmr_cache.as_ref().unwrap().1;
     Plot::new("nmr_plot")
         .x_axis_label("Chemical Shift (ppm)")
         .y_axis_label("Intensity")

@@ -613,6 +613,7 @@ pub struct HelpUiState {
     pub active_topic: HelpTopic,
     pub open_tutorial_requested: bool,
     pub search_query: String,
+    pub hover_viewport_id: Option<egui::ViewportId>,
     pub hover_candidate: Option<(HelpTopic, Rect)>,
     pub hover_start_topic: Option<HelpTopic>,
     pub hover_start_time: f64,
@@ -628,6 +629,7 @@ impl Default for HelpUiState {
             active_topic: HelpTopic::MouseNavigation,
             open_tutorial_requested: false,
             search_query: String::new(),
+            hover_viewport_id: None,
             hover_candidate: None,
             hover_start_topic: None,
             hover_start_time: 0.0,
@@ -648,6 +650,7 @@ pub fn with_tip(resp: &Response, ui: &Ui, topic: HelpTopic, help: &mut HelpUiSta
         help.cooldown_until = now + 0.55;
     }
     if resp.hovered() {
+        help.hover_viewport_id = Some(ui.ctx().viewport_id());
         help.hover_candidate = Some((topic, resp.rect));
         if ui.input(|i| i.key_pressed(egui::Key::F1)) {
             help.active_topic = topic;
@@ -662,6 +665,9 @@ pub fn render_sticky_tooltip(
     help: &mut HelpUiState,
     tokens: &ZedTokens,
 ) {
+    if help.hover_viewport_id != Some(ctx.viewport_id()) {
+        return;
+    }
     const HOVER_DWELL_SECS: f64 = 0.55;
     let now = ctx.input(|i| i.time);
     let candidate = help.hover_candidate.take();
@@ -701,6 +707,7 @@ pub fn render_sticky_tooltip(
         help.hover_start_topic = None;
         help.sticky_topic = None;
         help.area_hovered = false;
+        help.hover_viewport_id = None;
         return;
     }
 

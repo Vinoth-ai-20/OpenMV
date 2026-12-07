@@ -8,6 +8,6 @@ pub mod wgpu_pass;
 pub use camera::ArcballCamera;
 pub use scene::{
     CylinderInstance, LineVertex, RenderScene, SphereInstance, SurfaceDisplayMode, SurfaceRenderMesh,
-    SurfaceVertex, pick_atom,
+    SurfaceVertex, next_scene_id, pick_atom,
 };
 pub use wgpu_pass::{MoleculeRenderCallback, MoleculeRendererResources};

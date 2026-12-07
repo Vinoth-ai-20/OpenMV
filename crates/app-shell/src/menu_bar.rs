@@ -18,13 +18,15 @@ use crate::calc_setup_ui::quick_launch_active_setup;
 use crate::command_palette::PaletteMode;
 use crate::editors::EditorSubTab;
 use crate::help_system::{HelpTopic, with_tip};
+use crate::icons::{Icon, icon_button, paint_icon, zed_icon_pill};
 use crate::spectra_ui::SpectraSubTab;
 use crate::zed_widgets::zed_breadcrumb;
-use crate::{DockTab, ToolMode, WorkbenchApp};
+use crate::{DockTab, ToolMode, WorkbenchFrameCtx};
 
-pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut WorkbenchApp) {
+pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut WorkbenchFrameCtx<'_>) {
     let ctx = ui.ctx().clone();
     let tokens = app.state.theme_tokens.clone();
+    let tint = tokens.text;
     let header_frame = Frame::new()
         .fill(tokens.background)
         .stroke(Stroke::new(1.0, tokens.border))
@@ -40,25 +42,29 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(6, 1))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("OpenMV")
-                            .small()
-                            .strong()
-                            .color(tokens.text_accent),
-                    );
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                        paint_icon(ui.painter(), r, Icon::PeriodicTable, tokens.text_accent);
+                        ui.label(
+                            RichText::new("OpenMV")
+                                .small()
+                                .strong()
+                                .color(tokens.text_accent),
+                        );
+                    });
                 });
             ui.add_space(2.0);
             // 1. FILE
             ui.menu_button("File", |ui| {
-                if ui.button("New Molecule Group\tCtrl+N").clicked() {
+                if icon_button(ui, Icon::FileNew, "New Molecule Group\tCtrl+N", tint).clicked() {
                     ui.close();
                     app.state.new_molecule_group();
                 }
-                if ui.button("Add Frame to Active Group\tCtrl+A").clicked() {
+                if icon_button(ui, Icon::AddH, "Add Frame to Active Group\tCtrl+A", tint).clicked() {
                     ui.close();
                     app.state.add_frame_to_active_group();
                 }
-                if ui.button("Open...\tCtrl+O").clicked() {
+                if icon_button(ui, Icon::FileOpen, "Open...\tCtrl+O", tint).clicked() {
                     ui.close();
                     app.state.open_file_dialog();
                 }
@@ -68,7 +74,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         ui.label("No recent files");
                     } else {
                         for p in recents {
-                            if ui.button(&p).clicked() {
+                            if icon_button(ui, Icon::LogFile, &p, tint).clicked() {
                                 ui.close();
                                 app.state.open_path(&PathBuf::from(p));
                             }
@@ -82,25 +88,30 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     } else {
                         for p in related {
                             let lbl = p.file_name().and_then(|s| s.to_str()).unwrap_or("File");
-                            if ui.button(lbl).clicked() {
+                            if icon_button(ui, Icon::LogFile, lbl, tint).clicked() {
                                 ui.close();
                                 app.state.open_path(&p);
                             }
                         }
                     }
                 });
-                if ui.add_enabled(app.state.last_opened_path.is_some(), egui::Button::new("Refresh")).clicked() {
+                let refresh_ok = app.state.last_opened_path.is_some();
+                if ui
+                    .add_enabled_ui(refresh_ok, |ui| icon_button(ui, Icon::Rebond, "Refresh", tint))
+                    .inner
+                    .clicked()
+                {
                     ui.close();
                     if let Some(p) = app.state.last_opened_path.clone() {
                         app.state.open_path(&p);
                     }
                 }
                 ui.separator();
-                if ui.button("Save Gaussian Input (.gjf)...\tCtrl+S").clicked() {
+                if icon_button(ui, Icon::FileSave, "Save Gaussian Input (.gjf)...\tCtrl+S", tint).clicked() {
                     ui.close();
                     app.state.save_gjf_dialog();
                 }
-                if ui.button("Save XYZ (.xyz)...").clicked() {
+                if icon_button(ui, Icon::FileSave, "Save XYZ (.xyz)...", tint).clicked() {
                     ui.close();
                     if let Some(mol) = app.state.active_molecule()
                         && let Some(path) = rfd::FileDialog::new().set_file_name("structure.xyz").save_file()
@@ -111,7 +122,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         }
                     }
                 }
-                if ui.button("Save Project (.gvos)...").clicked() {
+                if icon_button(ui, Icon::FileSave, "Save Project (.gvos)...", tint).clicked() {
                     ui.close();
                     if let Some(path) = rfd::FileDialog::new().set_file_name("workspace.gvos").save_file() {
                         match app.state.project.save_to_file(&path) {
@@ -120,7 +131,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         }
                     }
                 }
-                if ui.button("Convert Files (.xyz / .gjf / .pdb)...").clicked() {
+                if icon_button(ui, Icon::FileOpen, "Convert Files (.xyz / .gjf / .pdb)...", tint).clicked() {
                     ui.close();
                     if let Some(src) = rfd::FileDialog::new().pick_file()
                         && let Ok(grp) = load_structure_file(&src)
@@ -139,7 +150,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 }
                 ui.separator();
                 ui.checkbox(&mut app.state.export_transparent, "Transparent PNG Background");
-                let r_img = ui.button("Save Image (2560x1440 PNG)...\tCtrl+I");
+                let r_img = icon_button(ui, Icon::ImageExport, "Save Image (2560x1440 PNG)...\tCtrl+I", tint);
                 with_tip(&r_img, ui, HelpTopic::ImageExport, &mut app.state.help_ui);
                 if r_img.clicked() {
                     ui.close();
@@ -147,18 +158,18 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     app.state.export_height = 1440;
                     app.export_png_with_frame(frame);
                 }
-                if ui.button("Save 4K PNG (3840x2160)...").clicked() {
+                if icon_button(ui, Icon::ImageExport, "Save 4K PNG (3840x2160)...", tint).clicked() {
                     ui.close();
                     app.state.export_width = 3840;
                     app.state.export_height = 2160;
                     app.export_png_with_frame(frame);
                 }
                 ui.separator();
-                if ui.button("Preferences...\tCtrl+D").clicked() {
+                if icon_button(ui, Icon::Preferences, "Preferences...\tCtrl+D", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::Preferences);
                 }
-                if ui.button("Exit").clicked() {
+                if icon_button(ui, Icon::Delete, "Exit", tint).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -167,24 +178,32 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
             ui.menu_button("Edit", |ui| {
                 let can_undo = app.state.history.can_undo();
                 let undo_text = format!("Undo {}\tCtrl+Z", app.state.history.undo_label().unwrap_or(""));
-                if ui.add_enabled(can_undo, egui::Button::new(undo_text)).clicked() {
+                if ui
+                    .add_enabled_ui(can_undo, |ui| icon_button(ui, Icon::Undo, &undo_text, tint))
+                    .inner
+                    .clicked()
+                {
                     ui.close();
                     app.state.undo_active();
                 }
                 let can_redo = app.state.history.can_redo();
                 let redo_text = format!("Redo {}\tCtrl+Y", app.state.history.redo_label().unwrap_or(""));
-                if ui.add_enabled(can_redo, egui::Button::new(redo_text)).clicked() {
+                if ui
+                    .add_enabled_ui(can_redo, |ui| icon_button(ui, Icon::Redo, &redo_text, tint))
+                    .inner
+                    .clicked()
+                {
                     ui.close();
                     app.state.redo_active();
                 }
                 ui.separator();
-                let r_cut = ui.button("Cut\tCtrl+X");
+                let r_cut = icon_button(ui, Icon::Cut, "Cut\tCtrl+X", tint);
                 with_tip(&r_cut, ui, HelpTopic::ClipboardAndGroups, &mut app.state.help_ui);
                 if r_cut.clicked() {
                     ui.close();
                     app.state.copy_selection_to_clipboard(true);
                 }
-                let r_copy = ui.button("Copy\tCtrl+C");
+                let r_copy = icon_button(ui, Icon::Copy, "Copy\tCtrl+C", tint);
                 with_tip(&r_copy, ui, HelpTopic::ClipboardAndGroups, &mut app.state.help_ui);
                 if r_copy.clicked() {
                     ui.close();
@@ -192,30 +211,46 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 }
                 ui.menu_button("Paste", |ui| {
                     let has_clip = app.state.clipboard.is_some();
-                    if ui.add_enabled(has_clip, egui::Button::new("Add to Molecule Group\tCtrl+V")).clicked() {
+                    if ui
+                        .add_enabled_ui(has_clip, |ui| icon_button(ui, Icon::Paste, "Add to Molecule Group\tCtrl+V", tint))
+                        .inner
+                        .clicked()
+                    {
                         ui.close();
                         app.state.paste_as_new_group();
                     }
-                    if ui.add_enabled(has_clip, egui::Button::new("Replace Molecule")).clicked() {
+                    if ui
+                        .add_enabled_ui(has_clip, |ui| icon_button(ui, Icon::Paste, "Replace Molecule", tint))
+                        .inner
+                        .clicked()
+                    {
                         ui.close();
                         app.state.paste_replace_active();
                     }
-                    if ui.add_enabled(has_clip, egui::Button::new("Append Molecule\tCtrl+Shift+V")).clicked() {
+                    if ui
+                        .add_enabled_ui(has_clip, |ui| icon_button(ui, Icon::Paste, "Append Molecule\tCtrl+Shift+V", tint))
+                        .inner
+                        .clicked()
+                    {
                         ui.close();
                         app.state.paste_append_to_active();
                     }
                 });
-                if ui.button("Delete Selected\tDel").clicked() {
+                if icon_button(ui, Icon::Delete, "Delete Selected\tDel", tint).clicked() {
                     ui.close();
                     app.state.delete_selected_atoms();
                 }
                 ui.separator();
-                if ui.button("Standardize Z-Matrix").clicked() {
+                if icon_button(ui, Icon::AtomList, "Atom List Editor...\tCtrl+Shift+A", tint).clicked() {
+                    ui.close();
+                    app.focus_or_open_tab(DockTab::AtomListEditor);
+                }
+                if icon_button(ui, Icon::BuildAtom, "Standardize Z-Matrix", tint).clicked() {
                     ui.close();
                     app.state.editor_ui.active_subtab = EditorSubTab::ZMatrix;
                     app.focus_or_open_tab(DockTab::StructureEditors);
                 }
-                let r_sym = ui.button("Symmetrize");
+                let r_sym = icon_button(ui, Icon::Symmetrize, "Symmetrize", tint);
                 with_tip(&r_sym, ui, HelpTopic::ReorientAndSymmetrize, &mut app.state.help_ui);
                 if r_sym.clicked() {
                     ui.close();
@@ -224,7 +259,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         app.state.apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
                     }
                 }
-                let r_reo = ui.button("Reorient Principal Axes");
+                let r_reo = icon_button(ui, Icon::Orbit, "Reorient Principal Axes", tint);
                 with_tip(&r_reo, ui, HelpTopic::ReorientAndSymmetrize, &mut app.state.help_ui);
                 if r_reo.clicked() {
                     ui.close();
@@ -233,26 +268,26 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         app.state.apply_molecule_edit("Reorient Principal Axes", next);
                     }
                 }
-                let r_reb = ui.button("Rebond");
+                let r_reb = icon_button(ui, Icon::Rebond, "Rebond", tint);
                 with_tip(&r_reb, ui, HelpTopic::RebondAndWeakBonds, &mut app.state.help_ui);
                 if r_reb.clicked() {
                     ui.close();
                     app.state.rebond_active();
                 }
-                if ui.button("Remove Weak Bonds").clicked() {
+                if icon_button(ui, Icon::Delete, "Remove Weak Bonds", tint).clicked() {
                     ui.close();
                     if let Some(mut next) = app.state.active_molecule().cloned() {
                         let removed = remove_weak_bonds(&mut next, 1.25);
                         app.state.apply_molecule_edit(&format!("Remove Weak Bonds ({removed})"), next);
                     }
                 }
-                let r_cln = ui.button("Clean Geometry");
+                let r_cln = icon_button(ui, Icon::Clean, "Clean Geometry", tint);
                 with_tip(&r_cln, ui, HelpTopic::CleanStructure, &mut app.state.help_ui);
                 if r_cln.clicked() {
                     ui.close();
                     app.state.clean_active();
                 }
-                if ui.button("Mirror Invert").clicked() {
+                if icon_button(ui, Icon::Delete, "Mirror Invert", tint).clicked() {
                     ui.close();
                     if let Some(mut next) = app.state.active_molecule().cloned() {
                         for a in &mut next.atoms {
@@ -265,15 +300,28 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 3. TOOLS
             ui.menu_button("Tools", |ui| {
-                for (lbl, sub, topic) in [
-                    ("Atom List...", EditorSubTab::AtomList, HelpTopic::AtomListEditor),
-                    ("Redundant Coordinates...", EditorSubTab::RedundantCoords, HelpTopic::RedundantCoordsEditor),
-                    ("Connection (QST2/QST3)...", EditorSubTab::Connection, HelpTopic::ConnectionQstEditor),
-                    ("Atom Selection & Residues...", EditorSubTab::Selection, HelpTopic::SelectionFilters),
-                    ("Point Group...", EditorSubTab::Symmetry, HelpTopic::ReorientAndSymmetrize),
-                    ("PBC / Crystal...", EditorSubTab::CrystalPbc, HelpTopic::CrystalPbcEditor),
+                let r_bld = icon_button(ui, Icon::PeriodicTable, "Molecule Builder & Periodic Table...\tCtrl+B", tint);
+                with_tip(&r_bld, ui, HelpTopic::BuilderFragments, &mut app.state.help_ui);
+                if r_bld.clicked() {
+                    ui.close();
+                    app.focus_or_open_tab(DockTab::BuilderPalette);
+                }
+                let r_al = icon_button(ui, Icon::AtomList, "Atom List Editor (Separate Window)...\tCtrl+Shift+A", tint);
+                with_tip(&r_al, ui, HelpTopic::AtomListEditor, &mut app.state.help_ui);
+                if r_al.clicked() {
+                    ui.close();
+                    app.focus_or_open_tab(DockTab::AtomListEditor);
+                }
+                ui.separator();
+                for (icon, lbl, sub, topic) in [
+                    (Icon::AtomList, "Atom List (Docked)...", EditorSubTab::AtomList, HelpTopic::AtomListEditor),
+                    (Icon::BuildAtom, "Redundant Coordinates...", EditorSubTab::RedundantCoords, HelpTopic::RedundantCoordsEditor),
+                    (Icon::Rebond, "Connection (QST2/QST3)...", EditorSubTab::Connection, HelpTopic::ConnectionQstEditor),
+                    (Icon::SelectClick, "Atom Selection & Residues...", EditorSubTab::Selection, HelpTopic::SelectionFilters),
+                    (Icon::Symmetrize, "Point Group...", EditorSubTab::Symmetry, HelpTopic::ReorientAndSymmetrize),
+                    (Icon::WindowLayout, "PBC / Crystal...", EditorSubTab::CrystalPbc, HelpTopic::CrystalPbcEditor),
                 ] {
-                    let r = ui.button(lbl);
+                    let r = icon_button(ui, icon, lbl, tint);
                     with_tip(&r, ui, topic, &mut app.state.help_ui);
                     if r.clicked() {
                         ui.close();
@@ -282,24 +330,30 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     }
                 }
                 ui.separator();
-                let r_mo = ui.button("MOs (Orbital Editor)...");
+                let r_mo = icon_button(ui, Icon::Orbitals, "MOs (Orbital Editor)...", tint);
                 with_tip(&r_mo, ui, HelpTopic::MoEditor, &mut app.state.help_ui);
                 if r_mo.clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::MoEditor);
                 }
+                let r_jm = icon_button(ui, Icon::JobCluster, "Job Manager & Clusters...\tCtrl+J", tint);
+                with_tip(&r_jm, ui, HelpTopic::CurrentJobsAndPrefs, &mut app.state.help_ui);
+                if r_jm.clicked() {
+                    ui.close();
+                    app.focus_or_open_tab(DockTab::CurrentJobs);
+                }
             });
 
             // 4. BUILDER
             ui.menu_button("Builder", |ui| {
-                for (lbl, cat) in [
-                    ("Element Fragment...", FragmentCategory::ElementHybrid),
-                    ("Ring Fragment...", FragmentCategory::Ring),
-                    ("R-Group Fragment...", FragmentCategory::RGroup),
-                    ("Biological Fragment...", FragmentCategory::Biological),
-                    ("Custom Fragment...", FragmentCategory::Custom),
+                for (icon, lbl, cat) in [
+                    (Icon::PeriodicTable, "Element Fragment...", FragmentCategory::ElementHybrid),
+                    (Icon::Clean, "Ring Fragment...", FragmentCategory::Ring),
+                    (Icon::Rebond, "R-Group Fragment...", FragmentCategory::RGroup),
+                    (Icon::Symmetrize, "Biological Fragment...", FragmentCategory::Biological),
+                    (Icon::BuildAtom, "Custom Fragment...", FragmentCategory::Custom),
                 ] {
-                    let r = ui.button(lbl);
+                    let r = icon_button(ui, icon, lbl, tint);
                     with_tip(&r, ui, HelpTopic::BuilderFragments, &mut app.state.help_ui);
                     if r.clicked() {
                         ui.close();
@@ -308,11 +362,11 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         app.focus_or_open_tab(DockTab::BuilderPalette);
                     }
                 }
-                if ui.button("Capture Selection as Custom Fragment").clicked() {
+                if icon_button(ui, Icon::BuildAtom, "Capture Selection as Custom Fragment", tint).clicked() {
                     ui.close();
                     app.state.capture_custom_fragment();
                 }
-                if ui.button("Place Fragment at Centroid of Selected Atoms").clicked() {
+                if icon_button(ui, Icon::SelectClick, "Place Fragment at Centroid of Selected Atoms", tint).clicked() {
                     ui.close();
                     if let Some(mut next) = app.state.active_molecule().cloned() {
                         let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
@@ -321,19 +375,19 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     }
                 }
                 ui.separator();
-                if ui.button("Inquire...").clicked() {
+                if icon_button(ui, Icon::Inquire, "Inquire...", tint).clicked() {
                     ui.close();
                     app.state.tool_mode = ToolMode::Inquire;
                 }
-                if ui.button("Add Valence").clicked() {
+                if icon_button(ui, Icon::AddH, "Add Valence", tint).clicked() {
                     ui.close();
                     app.state.add_valence_active();
                 }
-                if ui.button("Delete Atom(s)").clicked() {
+                if icon_button(ui, Icon::Delete, "Delete Atom(s)", tint).clicked() {
                     ui.close();
                     app.state.delete_selected_atoms();
                 }
-                if ui.button("Invert Atom").clicked() {
+                if icon_button(ui, Icon::Delete, "Invert Atom", tint).clicked() {
                     ui.close();
                     if let Some(mut next) = app.state.active_molecule().cloned() {
                         let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
@@ -342,25 +396,25 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     }
                 }
                 ui.separator();
-                if ui.button("Select Atoms by Clicking").clicked() {
+                if icon_button(ui, Icon::SelectClick, "Select Atoms by Clicking", tint).clicked() {
                     ui.close();
                     app.state.tool_mode = ToolMode::SelectClick;
                 }
-                if ui.button("Select Atoms by Rubberband").clicked() {
+                if icon_button(ui, Icon::BoxSelect, "Select Atoms by Rubberband", tint).clicked() {
                     ui.close();
                     app.state.tool_mode = ToolMode::SelectRubberband;
                 }
-                if ui.button("Select Atoms by Brush").clicked() {
+                if icon_button(ui, Icon::BrushSelect, "Select Atoms by Brush", tint).clicked() {
                     ui.close();
                     app.state.tool_mode = ToolMode::SelectBrush;
                 }
-                if ui.button("Deselect All Atoms").clicked() {
+                if icon_button(ui, Icon::SelectClick, "Deselect All Atoms", tint).clicked() {
                     ui.close();
                     if let Some(mol) = app.state.active_molecule_mut() {
                         mol.selection.clear();
                     }
                 }
-                if ui.button("Select All Atoms").clicked() {
+                if icon_button(ui, Icon::BoxSelect, "Select All Atoms", tint).clicked() {
                     ui.close();
                     if let Some(mol) = app.state.active_molecule_mut() {
                         mol.selection = (0..mol.atoms.len()).collect();
@@ -370,15 +424,30 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 5. VIEW
             ui.menu_button("View", |ui| {
-                if ui.button("Add View").clicked() {
+                if icon_button(ui, Icon::WindowLayout, "Add View", tint).clicked() {
                     ui.close();
                     app.spawn_new_viewport();
                 }
-                if ui.button("Center / Fit All Views").clicked() {
+                if icon_button(ui, Icon::Orbit, "Isometric View (Ortho)", tint).clicked() {
+                    ui.close();
+                    let pid = app.state.primary_viewport_id;
+                    if let Some(vp) = app.state.viewports.get_mut(&pid) {
+                        vp.camera.set_isometric();
+                    }
+                    app.state.fit_all_cameras();
+                }
+                if icon_button(ui, Icon::Orbit, "Snap XY Plane", tint).clicked() {
+                    ui.close();
+                    let pid = app.state.primary_viewport_id;
+                    if let Some(vp) = app.state.viewports.get_mut(&pid) {
+                        vp.camera.snap_xy();
+                    }
+                }
+                if icon_button(ui, Icon::Orbit, "Center / Fit All Views", tint).clicked() {
                     ui.close();
                     app.state.fit_all_cameras();
                 }
-                if ui.button("Newman Projection (2 Selected Atoms)").clicked() {
+                if icon_button(ui, Icon::Orbit, "Newman Projection (2 Selected Atoms)", tint).clicked() {
                     ui.close();
                     app.state.align_newman_projection();
                 }
@@ -386,6 +455,11 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 ui.checkbox(&mut app.state.show_builder_preview, "Builder Fragment Mini-Preview");
                 let pid = app.state.primary_viewport_id;
                 if let Some(vp) = app.state.viewports.get_mut(&pid) {
+                    ui.checkbox(&mut vp.options.show_xy_plane, "Show XY Plane Grid");
+                    let mut ortho = !vp.camera.perspective;
+                    if ui.checkbox(&mut ortho, "Isometric / Orthographic Projection").changed() {
+                        vp.camera.perspective = !ortho;
+                    }
                     ui.checkbox(&mut vp.options.show_hydrogens, "Hydrogens");
                     ui.checkbox(&mut vp.options.show_dummy_atoms, "Dummies / Tv");
                     ui.checkbox(&mut vp.options.show_bond_lengths, "Bond Lengths");
@@ -410,7 +484,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 }
                 ui.checkbox(&mut app.state.show_stereochemistry, "Stereochemistry (R/S)");
                 ui.separator();
-                if ui.button("Display Format...\tCtrl+D").clicked() {
+                if icon_button(ui, Icon::Preferences, "Display Format / Preferences...\tCtrl+D", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::Preferences);
                 }
@@ -418,22 +492,22 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 6. CALCULATE
             ui.menu_button("Calculate", |ui| {
-                let r_cs = ui.button("Gaussian / ORCA Calculation Setup...\tCtrl+G");
+                let r_cs = icon_button(ui, Icon::CalcSetup, "Gaussian / ORCA Calculation Setup...\tCtrl+G", tint);
                 with_tip(&r_cs, ui, HelpTopic::GaussianSetup, &mut app.state.help_ui);
                 if r_cs.clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::CalcSetup);
                 }
-                let r_ql = ui.button("Quick Launch Active Setup");
+                let r_ql = icon_button(ui, Icon::BuildAtom, "Quick Launch Active Setup", tint);
                 with_tip(&r_ql, ui, HelpTopic::QuickLaunch, &mut app.state.help_ui);
                 if r_ql.clicked() {
                     ui.close();
-                    quick_launch_active_setup(&mut app.state);
+                    quick_launch_active_setup(app.state);
                 }
                 ui.menu_button("Calculation Schemes", |ui| {
                     let schemes = app.state.prefs.schemes.clone();
                     for sc in schemes {
-                        if ui.button(&sc.name).clicked() {
+                        if icon_button(ui, Icon::CalcSetup, &sc.name, tint).clicked() {
                             ui.close();
                             let mut parsed = gaussian_io::GaussianJobSpec::from_route_hint(&sc.route);
                             parsed.link0.mem = Some(sc.mem_spec);
@@ -444,7 +518,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     }
                 });
                 ui.separator();
-                let r_cj = ui.button("Current Jobs...\tCtrl+J");
+                let r_cj = icon_button(ui, Icon::JobCluster, "Job Manager & Cluster Backends...\tCtrl+J", tint);
                 with_tip(&r_cj, ui, HelpTopic::CurrentJobsAndPrefs, &mut app.state.help_ui);
                 if r_cj.clicked() {
                     ui.close();
@@ -454,11 +528,11 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 7. RESULTS
             ui.menu_button("Results", |ui| {
-                if ui.button("Summary & Inspector...").clicked() {
+                if icon_button(ui, Icon::LogFile, "Summary & Inspector...", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::InspectorAndGjf);
                 }
-                if ui.button("Charge Distribution...").clicked() {
+                if icon_button(ui, Icon::SelectClick, "Charge Distribution...", tint).clicked() {
                     ui.close();
                     let pid = app.state.primary_viewport_id;
                     if let Some(vp) = app.state.viewports.get_mut(&pid) {
@@ -468,7 +542,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                             );
                     }
                 }
-                if ui.button("Surfaces / Contours...").clicked() {
+                if icon_button(ui, Icon::Surfaces, "Surfaces / Contours...", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::SurfacesAndContours);
                 }
@@ -482,22 +556,22 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     ("Isotopologues (Hessian)...", SpectraSubTab::Isotopologues),
                     ("3D Scan / Waterfall Graph...", SpectraSubTab::Graph3D),
                 ] {
-                    if ui.button(lbl).clicked() {
+                    if icon_button(ui, Icon::Spectra, lbl, tint).clicked() {
                         ui.close();
                         app.state.spectra_ui.subtab = sub;
                         app.focus_or_open_tab(DockTab::ResultsAndSpectra);
                     }
                 }
                 ui.separator();
-                if ui.button("Molecule Group Table...").clicked() {
+                if icon_button(ui, Icon::WindowLayout, "Molecule Group Table...", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::MoleculeGroupTable);
                 }
-                if ui.button("3D Results Visualizer (Standalone)...").clicked() {
+                if icon_button(ui, Icon::Graph3D, "3D Results Visualizer (Standalone)...", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::Graph3D);
                 }
-                if ui.button("View / Edit File...").clicked() {
+                if icon_button(ui, Icon::LogFile, "Log & Output Viewer...", tint).clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::ViewFile);
                 }
@@ -505,12 +579,45 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 8. WINDOWS
             ui.menu_button("Windows", |ui| {
+                if icon_button(ui, Icon::LogFile, "Log & Output Viewer\tCtrl+L", tint).clicked() {
+                    ui.close();
+                    app.state.win_log_viewer_open = true;
+                }
+                if icon_button(ui, Icon::PeriodicTable, "Molecule Builder & Periodic Table\tCtrl+B", tint).clicked() {
+                    ui.close();
+                    app.state.win_builder_open = true;
+                }
+                if icon_button(ui, Icon::CalcSetup, "Calculation Setup\tCtrl+G", tint).clicked() {
+                    ui.close();
+                    app.state.win_calc_setup_open = true;
+                }
+                if icon_button(ui, Icon::AtomList, "Atom List Editor\tCtrl+Shift+A", tint).clicked() {
+                    ui.close();
+                    app.state.win_atom_list_open = true;
+                }
+                if icon_button(ui, Icon::JobCluster, "Job Manager & Clusters\tCtrl+J", tint).clicked() {
+                    ui.close();
+                    app.state.win_job_manager_open = true;
+                }
+                if icon_button(ui, Icon::Spectra, "Results & Spectra\tCtrl+Shift+J", tint).clicked() {
+                    ui.close();
+                    app.state.win_spectra_open = true;
+                }
+                if icon_button(ui, Icon::Preferences, "OpenMV Preferences\tCtrl+D", tint).clicked() {
+                    ui.close();
+                    app.state.win_preferences_open = true;
+                }
+                if icon_button(ui, Icon::Help, "OpenMV Help & Tutorials\tF1", tint).clicked() {
+                    ui.close();
+                    app.state.win_help_open = true;
+                }
+                ui.separator();
                 ui.menu_button("Show Molecule Groups", |ui| {
-                    if ui.button("All Groups (Focus Builder)").clicked() {
+                    if icon_button(ui, Icon::PeriodicTable, "All Groups (Open Builder)", tint).clicked() {
                         ui.close();
                         app.focus_or_open_tab(DockTab::BuilderPalette);
                     }
-                    if ui.button("Group Table...").clicked() {
+                    if icon_button(ui, Icon::WindowLayout, "Group Table...", tint).clicked() {
                         ui.close();
                         app.focus_or_open_tab(DockTab::MoleculeGroupTable);
                     }
@@ -526,34 +633,34 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     }
                 });
                 ui.separator();
-                if ui.button("Restore Default Workspace Style").clicked() {
+                if icon_button(ui, Icon::Clean, "Restore Default Workspace Style", tint).clicked() {
                     ui.close();
                     for vp in app.state.viewports.values_mut() {
                         vp.options.style = DisplayStyle::BallAndStick;
                     }
                 }
-                if ui.button("Close Active View\tCtrl+F4").clicked() {
+                if icon_button(ui, Icon::Delete, "Close Active View\tCtrl+F4", tint).clicked() {
                     ui.close();
                     app.close_active_viewport();
                 }
-                if ui.button("Close Extra Views").clicked() {
+                if icon_button(ui, Icon::Delete, "Close Extra Views", tint).clicked() {
                     ui.close();
                     app.close_extra_viewports();
                 }
                 ui.separator();
-                if ui.button("Previous\tPgUp").clicked() {
+                if icon_button(ui, Icon::Orbit, "Previous\tPgUp", tint).clicked() {
                     ui.close();
                     app.cycle_viewport(false);
                 }
-                if ui.button("Next\tPgDown").clicked() {
+                if icon_button(ui, Icon::Orbit, "Next\tPgDown", tint).clicked() {
                     ui.close();
                     app.cycle_viewport(true);
                 }
-                if ui.button("Add New 3D View").clicked() {
+                if icon_button(ui, Icon::WindowLayout, "Add New 3D View", tint).clicked() {
                     ui.close();
                     app.spawn_new_viewport();
                 }
-                if ui.button("Tile Viewports\tCtrl+T").clicked() {
+                if icon_button(ui, Icon::WindowLayout, "Tile Viewports\tCtrl+T", tint).clicked() {
                     ui.close();
                     app.tile_viewports();
                 }
@@ -581,39 +688,39 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 9. HELP
             ui.menu_button("Help", |ui| {
-                if ui.button("OpenMV Help...\tF1").clicked() {
+                if icon_button(ui, Icon::Help, "OpenMV Help...\tF1", tint).clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::MouseNavigation;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
-                if ui.button("Menus and Icons").clicked() {
+                if icon_button(ui, Icon::Palette, "Menus and Icons", tint).clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::BuilderFragments;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
-                if ui.button("How Do I...?").clicked() {
+                if icon_button(ui, Icon::Help, "How Do I...?", tint).clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::MouseNavigation;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
-                if ui.button("Tutorials").clicked() {
+                if icon_button(ui, Icon::Help, "Tutorials", tint).clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::GaussianSetup;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
                 ui.separator();
-                if ui.button("External Engine Help (OpenQC / Gaussian / ORCA)...").clicked() {
+                if icon_button(ui, Icon::CalcSetup, "External Engine Help (OpenQC / Gaussian / ORCA)...", tint).clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::GaussianSetup;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
                 ui.separator();
-                if ui.button("OpenMV Tips...").clicked() {
+                if icon_button(ui, Icon::Help, "OpenMV Tips...", tint).clicked() {
                     ui.close();
                     app.state.help_ui.active_topic = HelpTopic::MouseNavigation;
                     app.focus_or_open_tab(DockTab::HelpTutorial);
                 }
-                if ui.button("About OpenMV...").clicked() {
+                if icon_button(ui, Icon::PeriodicTable, "About OpenMV...", tint).clicked() {
                     ui.close();
                     app.state.status_message =
                         "OpenMV (MIT) — Open-Source Molecular Workbench & External QC Visualizer".into();
@@ -660,41 +767,18 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 } else {
                     "One Light"
                 };
-                let r_theme = ui.add(
-                    egui::Button::new(RichText::new(theme_lbl).small().color(tokens.text_accent))
-                        .fill(tokens.element_bg)
-                        .stroke(Stroke::new(1.0, tokens.border_variant))
-                        .corner_radius(CornerRadius::same(4)),
-                );
+                let r_theme = zed_icon_pill(ui, &tokens, false, Icon::ThemeToggle, theme_lbl);
                 with_tip(&r_theme, ui, HelpTopic::ViewOptions, &mut app.state.help_ui);
                 if r_theme.clicked() {
                     app.state.toggle_theme();
                 }
 
-                let r_pal = ui.add(
-                    egui::Button::new(
-                        RichText::new("Palette  Ctrl+Shift+P")
-                            .small()
-                            .color(tokens.text),
-                    )
-                    .fill(tokens.element_bg)
-                    .stroke(Stroke::new(1.0, tokens.border_variant))
-                    .corner_radius(CornerRadius::same(4)),
-                );
+                let r_pal = zed_icon_pill(ui, &tokens, false, Icon::Palette, "Palette  Ctrl+Shift+P");
                 if r_pal.clicked() {
                     app.state.palette_ui.open_mode(PaletteMode::Commands);
                 }
 
-                let r_go = ui.add(
-                    egui::Button::new(
-                        RichText::new("Go  Ctrl+P")
-                            .small()
-                            .color(tokens.text_muted),
-                    )
-                    .fill(tokens.element_bg)
-                    .stroke(Stroke::new(1.0, tokens.border_variant))
-                    .corner_radius(CornerRadius::same(4)),
-                );
+                let r_go = zed_icon_pill(ui, &tokens, false, Icon::QuickGo, "Go  Ctrl+P");
                 if r_go.clicked() {
                     app.state.palette_ui.open_mode(PaletteMode::QuickSwitch);
                 }

@@ -236,8 +236,22 @@ impl ZedTokens {
         Ok(tokens)
     }
 
-    /// Applies the Zed palette and spacing density globally to `egui`.
+    /// Applies the Zed palette and spacing density globally to `egui` (cached per context).
     pub fn apply_egui_visuals(&self, ctx: &egui::Context, density: UiDensity) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.name.hash(&mut hasher);
+        self.dark_mode.hash(&mut hasher);
+        self.background.to_array().hash(&mut hasher);
+        self.text_accent.to_array().hash(&mut hasher);
+        (density as u8).hash(&mut hasher);
+        let style_sig = hasher.finish();
+        let cache_id = egui::Id::unique("openmv_theme_cache_sig");
+        if ctx.data(|d| d.get_temp::<u64>(cache_id)) == Some(style_sig) {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(cache_id, style_sig));
+
         let mut style = (*ctx.global_style()).clone();
         let mut visuals = if self.dark_mode {
             egui::Visuals::dark()

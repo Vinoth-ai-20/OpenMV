@@ -62,24 +62,49 @@ pub fn broaden_peaks(
     let step = step.max(0.01);
     let fwhm = fwhm.max(0.05);
     let hwhm = fwhm * 0.5;
+    let hwhm2 = hwhm * hwhm;
+    let inv_w2 = (4.0 * std::f64::consts::LN_2) / (fwhm * fwhm);
     let n_pts = (((x_max - x_min).max(step)) / step).round() as usize + 1;
-    let ln2_4 = 4.0 * std::f64::consts::LN_2;
+    let mut curve: Vec<[f64; 2]> = (0..n_pts)
+        .map(|i| [x_min + i as f64 * step, 0.0])
+        .collect();
 
-    (0..n_pts)
-        .map(|i| {
-            let x = x_min + i as f64 * step;
-            let mut y = 0.0_f64;
-            for s in sticks {
-                let dx = x - s.position;
-                let contrib = match shape {
-                    LineShape::Lorentzian => (hwhm * hwhm) / (dx * dx + hwhm * hwhm),
-                    LineShape::Gaussian => (-ln2_4 * (dx * dx) / (fwhm * fwhm)).exp(),
-                };
-                y += s.intensity * contrib;
-            }
-            [x, y]
-        })
-        .collect()
+    // Support window: Gaussian decays < 1e-77 past 8*FWHM; Lorentzian < 1e-4 past 60*FWHM.
+    let cutoff = match shape {
+        LineShape::Gaussian => fwhm * 8.0,
+        LineShape::Lorentzian => fwhm * 60.0,
+    };
+
+    for s in sticks {
+        if s.intensity == 0.0 {
+            continue;
+        }
+        let lo = s.position - cutoff;
+        let hi = s.position + cutoff;
+        let start = if lo <= x_min {
+            0
+        } else {
+            ((lo - x_min) / step).floor() as usize
+        };
+        let end = if hi >= x_max {
+            n_pts.saturating_sub(1)
+        } else {
+            (((hi - x_min) / step).ceil() as usize).min(n_pts.saturating_sub(1))
+        };
+        if start > end {
+            continue;
+        }
+        for pt in &mut curve[start..=end] {
+            let dx = pt[0] - s.position;
+            let dx2 = dx * dx;
+            let contrib = match shape {
+                LineShape::Lorentzian => hwhm2 / (dx2 + hwhm2),
+                LineShape::Gaussian => (-inv_w2 * dx2).exp(),
+            };
+            pt[1] += s.intensity * contrib;
+        }
+    }
+    curve
 }
 
 #[must_use]

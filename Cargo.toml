@@ -53,6 +53,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 wgpu = "30.0.2"
 
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
 strip = "debuginfo"

@@ -67,44 +67,56 @@ pub struct VolumetricGrid {
 }
 
 impl VolumetricGrid {
-    /// Parses a Gaussian `.cube` file from a buffered reader.
-    pub fn from_reader<R: BufRead>(reader: R) -> Result<Self, CubeError> {
-        let mut lines = reader.lines();
-        let title = lines
-            .next()
-            .ok_or(CubeError::UnexpectedEof("title line 1"))??
-            .trim_end()
-            .to_string();
-        let subtitle = lines
-            .next()
-            .ok_or(CubeError::UnexpectedEof("subtitle line 2"))??
-            .trim_end()
-            .to_string();
+    /// Parses a Gaussian `.cube` file from a buffered reader using reusable line buffers.
+    pub fn from_reader<R: BufRead>(mut reader: R) -> Result<Self, CubeError> {
+        let mut buf = String::with_capacity(256);
+        let mut read_next = |out: &mut String, label: &'static str| -> Result<(), CubeError> {
+            out.clear();
+            let n = reader.read_line(out)?;
+            if n == 0 {
+                return Err(CubeError::UnexpectedEof(label));
+            }
+            Ok(())
+        };
 
-        let line3 = lines
-            .next()
-            .ok_or(CubeError::UnexpectedEof("atom count / origin line 3"))??;
-        let parts3: Vec<&str> = line3.split_whitespace().collect();
-        if parts3.len() < 4 {
-            return Err(CubeError::InvalidHeader {
-                line: line3,
-                reason: "expected at least 4 fields (NATOMS OX OY OZ)",
-            });
-        }
-        let raw_natoms: i32 = parts3[0].parse().map_err(|_| CubeError::InvalidHeader {
-            line: line3.clone(),
+        read_next(&mut buf, "title line 1")?;
+        let title = buf.trim_end().to_string();
+
+        read_next(&mut buf, "subtitle line 2")?;
+        let subtitle = buf.trim_end().to_string();
+
+        read_next(&mut buf, "atom count / origin line 3")?;
+        let mut parts3 = buf.split_whitespace();
+        let p0 = parts3.next().ok_or_else(|| CubeError::InvalidHeader {
+            line: buf.clone(),
+            reason: "expected at least 4 fields (NATOMS OX OY OZ)",
+        })?;
+        let p1 = parts3.next().ok_or_else(|| CubeError::InvalidHeader {
+            line: buf.clone(),
+            reason: "expected at least 4 fields (NATOMS OX OY OZ)",
+        })?;
+        let p2 = parts3.next().ok_or_else(|| CubeError::InvalidHeader {
+            line: buf.clone(),
+            reason: "expected at least 4 fields (NATOMS OX OY OZ)",
+        })?;
+        let p3 = parts3.next().ok_or_else(|| CubeError::InvalidHeader {
+            line: buf.clone(),
+            reason: "expected at least 4 fields (NATOMS OX OY OZ)",
+        })?;
+        let raw_natoms: i32 = p0.parse().map_err(|_| CubeError::InvalidHeader {
+            line: buf.clone(),
             reason: "invalid NATOMS integer",
         })?;
         let has_mo_header = raw_natoms < 0;
         let natoms = raw_natoms.unsigned_abs() as usize;
         let origin_bohr = [
-            parse_f64(parts3[1], &line3)?,
-            parse_f64(parts3[2], &line3)?,
-            parse_f64(parts3[3], &line3)?,
+            parse_f64(p1, &buf)?,
+            parse_f64(p2, &buf)?,
+            parse_f64(p3, &buf)?,
         ];
-        let nval: usize = if parts3.len() >= 5 {
-            parts3[4].parse::<usize>().map_err(|_| CubeError::InvalidHeader {
-                line: line3.clone(),
+        let nval: usize = if let Some(p4) = parts3.next() {
+            p4.parse::<usize>().map_err(|_| CubeError::InvalidHeader {
+                line: buf.clone(),
                 reason: "invalid NVAL integer",
             })?.max(1)
         } else {
@@ -114,58 +126,62 @@ impl VolumetricGrid {
         let mut dimensions = [0usize; 3];
         let mut axes_bohr = [[0.0f64; 3]; 3];
         for axis_idx in 0..3 {
-            let line = lines
-                .next()
-                .ok_or(CubeError::UnexpectedEof("voxel axis line"))??;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 4 {
+            read_next(&mut buf, "voxel axis line")?;
+            let mut parts = buf.split_whitespace();
+            let (Some(a0), Some(a1), Some(a2), Some(a3)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
                 return Err(CubeError::InvalidHeader {
-                    line,
+                    line: buf,
                     reason: "expected 4 fields (N VX VY VZ)",
                 });
-            }
-            let raw_n: i32 = parts[0].parse().map_err(|_| CubeError::InvalidHeader {
-                line: line.clone(),
+            };
+            let raw_n: i32 = a0.parse().map_err(|_| CubeError::InvalidHeader {
+                line: buf.clone(),
                 reason: "invalid voxel count",
             })?;
             let scale = if raw_n < 0 { angstrom_to_bohr(1.0) } else { 1.0 };
             dimensions[axis_idx] = raw_n.unsigned_abs() as usize;
             axes_bohr[axis_idx] = [
-                parse_f64(parts[1], &line)? * scale,
-                parse_f64(parts[2], &line)? * scale,
-                parse_f64(parts[3], &line)? * scale,
+                parse_f64(a1, &buf)? * scale,
+                parse_f64(a2, &buf)? * scale,
+                parse_f64(a3, &buf)? * scale,
             ];
         }
 
         if natoms > MAX_CUBE_ATOMS {
             return Err(CubeError::InvalidHeader {
-                line: line3,
+                line: buf,
                 reason: "NATOMS exceeds safety cap",
             });
         }
         let mut atoms = Vec::with_capacity(natoms.min(4096));
         for _ in 0..natoms {
-            let line = lines
-                .next()
-                .ok_or(CubeError::UnexpectedEof("atom record"))??;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 5 {
+            read_next(&mut buf, "atom record")?;
+            let mut parts = buf.split_whitespace();
+            let (Some(a0), Some(a1), Some(a2), Some(a3), Some(a4)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
                 return Err(CubeError::InvalidHeader {
-                    line,
+                    line: buf,
                     reason: "expected 5 fields (Z CHARGE X Y Z)",
                 });
-            }
-            let z_i32: i32 = parts[0].parse().map_err(|_| CubeError::InvalidHeader {
-                line: line.clone(),
+            };
+            let z_i32: i32 = a0.parse().map_err(|_| CubeError::InvalidHeader {
+                line: buf.clone(),
                 reason: "invalid atomic number",
             })?;
             atoms.push(CubeAtom {
                 atomic_number: u8::try_from(z_i32.max(0)).unwrap_or(0),
-                charge: parse_f64(parts[1], &line)?,
+                charge: parse_f64(a1, &buf)?,
                 position_bohr: [
-                    parse_f64(parts[2], &line)?,
-                    parse_f64(parts[3], &line)?,
-                    parse_f64(parts[4], &line)?,
+                    parse_f64(a2, &buf)?,
+                    parse_f64(a3, &buf)?,
+                    parse_f64(a4, &buf)?,
                 ],
             });
         }
@@ -184,13 +200,16 @@ impl VolumetricGrid {
         let mut pending_mo_tokens = has_mo_header;
         let mut expected_mo_count: Option<usize> = None;
 
-        for line_res in lines {
-            let line = line_res?;
-            for tok in line.split_whitespace() {
+        loop {
+            buf.clear();
+            if reader.read_line(&mut buf)? == 0 {
+                break;
+            }
+            for tok in buf.split_whitespace() {
                 if pending_mo_tokens {
                     if let Some(count) = expected_mo_count {
                         let orb_id: i32 = tok.parse().map_err(|_| CubeError::InvalidHeader {
-                            line: line.clone(),
+                            line: buf.clone(),
                             reason: "invalid MO index in negative-NATOMS cube",
                         })?;
                         orbital_ids.push(orb_id);
@@ -200,7 +219,7 @@ impl VolumetricGrid {
                         continue;
                     } else {
                         let count: usize = tok.parse().map_err(|_| CubeError::InvalidHeader {
-                            line: line.clone(),
+                            line: buf.clone(),
                             reason: "invalid MO count in negative-NATOMS cube",
                         })?;
                         expected_mo_count = Some(count);
@@ -210,15 +229,7 @@ impl VolumetricGrid {
                         continue;
                     }
                 }
-                let val: f32 = tok
-                    .replace('D', "E")
-                    .replace('d', "e")
-                    .parse()
-                    .map_err(|_| CubeError::InvalidHeader {
-                        line: line.clone(),
-                        reason: "invalid scalar voxel float",
-                    })?;
-                values.push(val);
+                values.push(parse_f32_fast(tok, &buf)?);
             }
         }
 
@@ -364,14 +375,38 @@ impl VolumetricGrid {
     }
 }
 
+#[inline]
+fn parse_f32_fast(tok: &str, line: &str) -> Result<f32, CubeError> {
+    if !tok.as_bytes().iter().any(|&b| b == b'D' || b == b'd') {
+        tok.parse::<f32>().map_err(|_| CubeError::InvalidHeader {
+            line: line.to_string(),
+            reason: "invalid scalar voxel float",
+        })
+    } else {
+        tok.replace(['D', 'd'], "E")
+            .parse::<f32>()
+            .map_err(|_| CubeError::InvalidHeader {
+                line: line.to_string(),
+                reason: "invalid scalar voxel float",
+            })
+    }
+}
+
+#[inline]
 fn parse_f64(tok: &str, line: &str) -> Result<f64, CubeError> {
-    tok.replace('D', "E")
-        .replace('d', "e")
-        .parse::<f64>()
-        .map_err(|_| CubeError::InvalidHeader {
+    if !tok.as_bytes().iter().any(|&b| b == b'D' || b == b'd') {
+        tok.parse::<f64>().map_err(|_| CubeError::InvalidHeader {
             line: line.to_string(),
             reason: "invalid floating point number",
         })
+    } else {
+        tok.replace(['D', 'd'], "E")
+            .parse::<f64>()
+            .map_err(|_| CubeError::InvalidHeader {
+                line: line.to_string(),
+                reason: "invalid floating point number",
+            })
+    }
 }
 
 #[cfg(test)]
@@ -446,5 +481,18 @@ sub
             VolumetricGrid::from_reader(nan_voxel.as_bytes()),
             Err(CubeError::InvalidHeader { .. })
         ));
+    }
+
+    #[test]
+    fn mapped_isosurface_deduplicates_vertices_and_samples_colors() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Sample Files/test0257-ref.cube");
+        let grid = VolumetricGrid::from_file(&sample).unwrap();
+        let mesh = extract_isosurface(&grid, 0.02, [0.2, 0.6, 0.9, 0.8], false, Some((&grid, 0.0, 0.2)));
+        assert!(!mesh.vertices.is_empty());
+        assert_eq!(mesh.indices.len() % 3, 0);
+        // Edge deduplication must share vertices across adjacent cubes in each slice.
+        assert!(mesh.vertices.len() < mesh.indices.len());
+        assert!(mesh.colors.iter().all(|c| c[3] > 0.7));
     }
 }

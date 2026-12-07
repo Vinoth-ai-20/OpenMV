@@ -42,7 +42,7 @@ impl CoordinationKind {
             Self::Monovalent => format!("-{sym}"),
             Self::LinearSp => {
                 if sym == "C" {
-                    "-C≡".to_string()
+                    "-C===\n(sp)".to_string()
                 } else {
                     "Linear\n(sp)".to_string()
                 }
@@ -231,9 +231,9 @@ pub fn build_element_geometry_template(
     }
 }
 
-/// Renders the compact Periodic Table (`H..Lr`, `X`, `Bq`) + coordination selector row.
-/// Returns `Some(FragmentTemplate)` whenever the user picks an element or coordination preset.
-pub fn draw_periodic_table_selector(
+/// Renders only the fixed 18-column Periodic Table (`H..Lr`, `X`, `Bq`) with zero scrollbars.
+/// Returns `Some(FragmentTemplate)` when the user clicks an element tile.
+pub fn draw_periodic_table_grid(
     ui: &mut Ui,
     selection: &mut PeriodicSelection,
     coord: &mut CoordinationKind,
@@ -391,38 +391,46 @@ pub fn draw_periodic_table_selector(
         ],
     ];
 
-    egui::ScrollArea::horizontal()
-        .id_salt("periodic_table_scroll")
+    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+    egui::Grid::new("periodic_table_main_grid")
+        .spacing([2.0, 2.0])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-            egui::Grid::new("periodic_table_grid")
-                .spacing([2.0, 2.0])
-                .show(ui, |ui| {
-                    for row in MAIN_ROWS {
-                        for cell in row {
-                            draw_cell(ui, cell, selection, coord, &mut picked, help);
-                        }
-                        ui.end_row();
-                    }
-                    // Blank spacer gap before f-block
-                    ui.add_space(3.0);
-                    ui.end_row();
-                    // Lanthanides (Ce=58..=Lu=71) & Actinides (Th=90..=Lr=103)
-                    for start_z in [58_u8, 90_u8] {
-                        for col in 0..18_u8 {
-                            let cell = if (2..=15).contains(&col) {
-                                Some(PeriodicSelection::Element(start_z + (col - 2)))
-                            } else {
-                                None
-                            };
-                            draw_cell(ui, cell, selection, coord, &mut picked, help);
-                        }
-                        ui.end_row();
-                    }
-                });
+            for row in MAIN_ROWS {
+                for cell in row {
+                    draw_cell(ui, cell, selection, coord, &mut picked, help);
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    egui::Grid::new("periodic_table_fblock_grid")
+        .spacing([2.0, 2.0])
+        .show(ui, |ui| {
+            // Lanthanides (Ce=58..=Lu=71) & Actinides (Th=90..=Lr=103)
+            for start_z in [58_u8, 90_u8] {
+                for col in 0..18_u8 {
+                    let cell = if (2..=15).contains(&col) {
+                        Some(PeriodicSelection::Element(start_z + (col - 2)))
+                    } else {
+                        None
+                    };
+                    draw_cell(ui, cell, selection, coord, &mut picked, help);
+                }
+                ui.end_row();
+            }
         });
 
-    ui.add_space(4.0);
+    picked
+}
+
+/// Renders the geometry/hybridization fragment cards strip (`Select <Element> Fragment:`).
+pub fn draw_periodic_coord_cards(
+    ui: &mut Ui,
+    selection: &mut PeriodicSelection,
+    coord: &mut CoordinationKind,
+    help: &mut HelpUiState,
+) -> Option<FragmentTemplate> {
+    let mut picked: Option<FragmentTemplate> = None;
     let (sym, full_name) = match *selection {
         PeriodicSelection::DummyX => ("X", "Dummy Atom"),
         PeriodicSelection::GhostBq => ("Bq", "Ghost Atom"),
@@ -437,18 +445,50 @@ pub fn draw_periodic_table_selector(
         *coord = coords[0];
     }
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         for c in coords {
             let active = *coord == c;
-            let btn = ui.selectable_label(active, RichText::new(c.short_label(sym)).small());
-            with_tip(&btn, ui, HelpTopic::BuilderFragments, help);
-            if btn.clicked() {
+            let fill = if active {
+                Color32::from_rgb(44, 96, 168)
+            } else {
+                Color32::from_rgb(45, 50, 60)
+            };
+            let stroke = if active {
+                egui::Stroke::new(1.5, Color32::from_rgb(116, 173, 232))
+            } else {
+                egui::Stroke::new(1.0, Color32::from_rgb(72, 78, 92))
+            };
+            let btn = egui::Button::new(
+                RichText::new(c.short_label(sym))
+                    .small()
+                    .color(Color32::WHITE),
+            )
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(4))
+            .min_size(egui::vec2(66.0, 40.0));
+            let r = ui.add(btn);
+            with_tip(&r, ui, HelpTopic::BuilderFragments, help);
+            if r.clicked() {
                 *coord = c;
                 picked = Some(build_element_geometry_template(*selection, *coord));
             }
         }
     });
-
     picked
+}
+
+/// Convenience combined Periodic Table + coordination cards selector.
+pub fn draw_periodic_table_selector(
+    ui: &mut Ui,
+    selection: &mut PeriodicSelection,
+    coord: &mut CoordinationKind,
+    help: &mut HelpUiState,
+) -> Option<FragmentTemplate> {
+    let p1 = draw_periodic_table_grid(ui, selection, coord, help);
+    ui.add_space(4.0);
+    let p2 = draw_periodic_coord_cards(ui, selection, coord, help);
+    p2.or(p1)
 }
 
 fn draw_cell(
@@ -459,36 +499,78 @@ fn draw_cell(
     picked: &mut Option<FragmentTemplate>,
     help: &mut HelpUiState,
 ) {
+    let cell_size = egui::vec2(38.0, 24.0);
     let Some(item) = cell else {
-        ui.allocate_exact_size(egui::vec2(23.0, 20.0), egui::Sense::hover());
+        ui.allocate_exact_size(cell_size, egui::Sense::hover());
         return;
     };
-    let (sym, rgb) = match item {
-        PeriodicSelection::DummyX => ("X", [180_u8, 120, 200]),
-        PeriodicSelection::GhostBq => ("Bq", [120_u8, 180, 205]),
+    let (sym, full_name, rgb) = match item {
+        PeriodicSelection::DummyX => ("X", "Dummy Atom (X)", [180_u8, 120, 200]),
+        PeriodicSelection::GhostBq => ("Bq", "Ghost Atom (Bq)", [120_u8, 180, 205]),
         PeriodicSelection::Element(z) => {
             let el = Element::from_atomic_number(z).unwrap_or(Element::C);
-            (el.symbol(), el.data().cpk_rgb)
+            (el.symbol(), el.name(), el.data().cpk_rgb)
         }
     };
     let active = *selection == item;
     let fill = if active {
-        Color32::from_rgb(50, 125, 220)
+        Color32::from_rgb(48, 118, 210)
     } else {
         Color32::from_rgb(
-            (u16::from(rgb[0]) / 4 + 36) as u8,
-            (u16::from(rgb[1]) / 4 + 38) as u8,
-            (u16::from(rgb[2]) / 4 + 44) as u8,
+            (u16::from(rgb[0]) / 4 + 38) as u8,
+            (u16::from(rgb[1]) / 4 + 40) as u8,
+            (u16::from(rgb[2]) / 4 + 46) as u8,
         )
     };
-    let btn = egui::Button::new(RichText::new(sym).small().color(Color32::WHITE))
+    let stroke = if active {
+        egui::Stroke::new(1.5, Color32::from_rgb(130, 190, 255))
+    } else {
+        egui::Stroke::new(1.0, Color32::from_rgb(70, 76, 88))
+    };
+    let btn = egui::Button::new(RichText::new(sym).small().strong().color(Color32::WHITE))
         .fill(fill)
-        .min_size(egui::vec2(23.0, 20.0));
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(3))
+        .min_size(cell_size);
     let r = ui.add(btn);
-    with_tip(&r, ui, HelpTopic::BuilderFragments, help);
+    let _ = help;
+    let r = r.on_hover_ui(|ui| match item {
+        PeriodicSelection::DummyX => {
+            ui.strong("Dummy Atom (X)");
+            ui.label(RichText::new("Virtual non-nuclear geometry/angle anchor").small());
+        }
+        PeriodicSelection::GhostBq => {
+            ui.strong("Ghost Atom (Bq)");
+            ui.label(RichText::new("Basis-function-only center (BSSE / NICS)").small());
+        }
+        PeriodicSelection::Element(z) => {
+            let data = Element::from_atomic_number(z).unwrap_or(Element::C).data();
+            ui.strong(format!("{} — {} ({})", data.atomic_number, data.name, data.symbol));
+            ui.label(
+                RichText::new(format!(
+                    "Mass: {:.4} u  |  Valence: {}",
+                    data.standard_mass, data.typical_valence
+                ))
+                .small(),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Covalent r: {:.2} Å  |  vdW r: {:.2} Å",
+                    data.covalent_radius_angstrom, data.vdw_radius_angstrom
+                ))
+                .small(),
+            );
+            ui.label(
+                RichText::new(format!("Click to select {} fragments", data.name))
+                    .small()
+                    .color(Color32::from_rgb(145, 190, 240)),
+            );
+        }
+    });
     if r.clicked() {
         *selection = item;
         *coord = default_coord_for(item);
         *picked = Some(build_element_geometry_template(*selection, *coord));
     }
+    let _ = full_name;
 }

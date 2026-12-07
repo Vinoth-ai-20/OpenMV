@@ -1,5 +1,7 @@
 //! Parallel Marching Cubes isosurface extraction & trilinear mapped scalar evaluation.
 
+use std::collections::HashMap;
+
 use glam::{DMat3, DVec3, Vec3};
 use molecule_core::BOHR_TO_ANGSTROM;
 use rayon::prelude::*;
@@ -22,6 +24,16 @@ impl IsosurfaceMesh {
             normals: Vec::new(),
             colors: Vec::new(),
             indices: Vec::new(),
+        }
+    }
+
+    /// Preallocates buffers before merging slice meshes.
+    pub fn with_capacity(verts: usize, indices: usize) -> Self {
+        Self {
+            vertices: Vec::with_capacity(verts),
+            normals: Vec::with_capacity(verts),
+            colors: Vec::with_capacity(verts),
+            indices: Vec::with_capacity(indices),
         }
     }
 
@@ -134,7 +146,78 @@ pub fn mapped_rainbow_color(v: f32, min_val: f32, max_val: f32, alpha: f32) -> [
     [r, g, b, alpha]
 }
 
-/// Extracts a smooth triangle mesh isosurface at `isovalue` using Rayon-parallelized Marching Cubes.
+struct MappedSampler<'a> {
+    grid: &'a VolumetricGrid,
+    origin_bohr: DVec3,
+    inv_mat: DMat3,
+    min_val: f32,
+    max_val: f32,
+}
+
+impl<'a> MappedSampler<'a> {
+    fn new(grid: &'a VolumetricGrid, min_val: f32, max_val: f32) -> Option<Self> {
+        let [nx, ny, nz] = grid.dimensions;
+        if nx < 2 || ny < 2 || nz < 2 || grid.values.is_empty() {
+            return None;
+        }
+        let mat = DMat3::from_cols(
+            DVec3::from_array(grid.axes_bohr[0]),
+            DVec3::from_array(grid.axes_bohr[1]),
+            DVec3::from_array(grid.axes_bohr[2]),
+        );
+        if mat.determinant().abs() < 1e-18 {
+            return None;
+        }
+        Some(Self {
+            grid,
+            origin_bohr: DVec3::from_array(grid.origin_bohr),
+            inv_mat: mat.inverse(),
+            min_val,
+            max_val,
+        })
+    }
+
+    #[inline]
+    fn sample_angstrom(&self, pos_ang: Vec3) -> Option<f32> {
+        let [nx, ny, nz] = self.grid.dimensions;
+        let p_bohr = DVec3::new(
+            f64::from(pos_ang.x) / BOHR_TO_ANGSTROM,
+            f64::from(pos_ang.y) / BOHR_TO_ANGSTROM,
+            f64::from(pos_ang.z) / BOHR_TO_ANGSTROM,
+        );
+        let uvw = self.inv_mat * (p_bohr - self.origin_bohr);
+        if uvw.x < 0.0
+            || uvw.y < 0.0
+            || uvw.z < 0.0
+            || uvw.x > (nx - 1) as f64
+            || uvw.y > (ny - 1) as f64
+            || uvw.z > (nz - 1) as f64
+        {
+            return None;
+        }
+        let ix = (uvw.x.floor() as usize).min(nx - 2);
+        let iy = (uvw.y.floor() as usize).min(ny - 2);
+        let iz = (uvw.z.floor() as usize).min(nz - 2);
+        let fx = (uvw.x - ix as f64) as f32;
+        let fy = (uvw.y - iy as f64) as f32;
+        let fz = (uvw.z - iz as f64) as f32;
+        let stride = self.grid.nval.max(1);
+        let val = |x: usize, y: usize, z: usize| -> f32 {
+            let idx = ((x * ny + y) * nz + z) * stride;
+            self.grid.values.get(idx).copied().unwrap_or(0.0)
+        };
+        let c00 = val(ix, iy, iz) * (1.0 - fx) + val(ix + 1, iy, iz) * fx;
+        let c10 = val(ix, iy + 1, iz) * (1.0 - fx) + val(ix + 1, iy + 1, iz) * fx;
+        let c01 = val(ix, iy, iz + 1) * (1.0 - fx) + val(ix + 1, iy, iz + 1) * fx;
+        let c11 = val(ix, iy + 1, iz + 1) * (1.0 - fx) + val(ix + 1, iy + 1, iz + 1) * fx;
+        let c0 = c00 * (1.0 - fy) + c10 * fy;
+        let c1 = c01 * (1.0 - fy) + c11 * fy;
+        Some(c0 * (1.0 - fz) + c1 * fz)
+    }
+}
+
+/// Extracts a smooth triangle mesh isosurface at `isovalue` using Rayon-parallelized Marching Cubes
+/// with slice-local edge vertex deduplication and precomputed mapped-field transforms.
 #[must_use]
 pub fn extract_isosurface(
     grid: &VolumetricGrid,
@@ -153,6 +236,30 @@ pub fn extract_isosurface(
         grid.values.get(idx).copied().unwrap_or(0.0)
     };
 
+    let origin_ang = Vec3::new(
+        (grid.origin_bohr[0] * BOHR_TO_ANGSTROM) as f32,
+        (grid.origin_bohr[1] * BOHR_TO_ANGSTROM) as f32,
+        (grid.origin_bohr[2] * BOHR_TO_ANGSTROM) as f32,
+    );
+    let vx_ang = Vec3::new(
+        (grid.axes_bohr[0][0] * BOHR_TO_ANGSTROM) as f32,
+        (grid.axes_bohr[0][1] * BOHR_TO_ANGSTROM) as f32,
+        (grid.axes_bohr[0][2] * BOHR_TO_ANGSTROM) as f32,
+    );
+    let vy_ang = Vec3::new(
+        (grid.axes_bohr[1][0] * BOHR_TO_ANGSTROM) as f32,
+        (grid.axes_bohr[1][1] * BOHR_TO_ANGSTROM) as f32,
+        (grid.axes_bohr[1][2] * BOHR_TO_ANGSTROM) as f32,
+    );
+    let vz_ang = Vec3::new(
+        (grid.axes_bohr[2][0] * BOHR_TO_ANGSTROM) as f32,
+        (grid.axes_bohr[2][1] * BOHR_TO_ANGSTROM) as f32,
+        (grid.axes_bohr[2][2] * BOHR_TO_ANGSTROM) as f32,
+    );
+    let pos_at = |x: usize, y: usize, z: usize| -> Vec3 {
+        origin_ang + vx_ang * (x as f32) + vy_ang * (y as f32) + vz_ang * (z as f32)
+    };
+
     let mat = DMat3::from_cols(
         DVec3::from_array(grid.axes_bohr[0]),
         DVec3::from_array(grid.axes_bohr[1]),
@@ -163,6 +270,7 @@ pub fn extract_isosurface(
     } else {
         DMat3::IDENTITY
     };
+    let mapped_sampler = mapped_field.and_then(|(g, lo, hi)| MappedSampler::new(g, lo, hi));
 
     let grad_at = |x: usize, y: usize, z: usize| -> Vec3 {
         let xm = x.saturating_sub(1);
@@ -184,6 +292,7 @@ pub fn extract_isosurface(
         .into_par_iter()
         .map(|ix| {
             let mut local = IsosurfaceMesh::empty();
+            let mut edge_cache: HashMap<u64, u32> = HashMap::new();
             for iy in 0..(ny - 1) {
                 for iz in 0..(nz - 1) {
                     let corners = [
@@ -218,13 +327,31 @@ pub fn extract_isosurface(
                         continue;
                     }
 
-                    let mut vert_list = [Vec3::ZERO; 12];
-                    let mut norm_list = [Vec3::Y; 12];
+                    let mut vert_indices = [0u32; 12];
                     for edge_i in 0..12 {
                         if (edge_mask & (1 << edge_i)) == 0 {
                             continue;
                         }
                         let (c0, c1) = EDGE_CORNERS[edge_i];
+                        let a = corners[c0];
+                        let b = corners[c1];
+                        let (ex, ey, ez, axis) = if a.0 != b.0 {
+                            (a.0.min(b.0), a.1, a.2, 0u64)
+                        } else if a.1 != b.1 {
+                            (a.0, a.1.min(b.1), a.2, 1u64)
+                        } else {
+                            (a.0, a.1, a.2.min(b.2), 2u64)
+                        };
+                        let key = (((ex - ix) as u64) << 42)
+                            | ((ey as u64) << 22)
+                            | ((ez as u64) << 2)
+                            | axis;
+
+                        if let Some(&existing) = edge_cache.get(&key) {
+                            vert_indices[edge_i] = existing;
+                            continue;
+                        }
+
                         let v0 = vals[c0];
                         let v1 = vals[c1];
                         let t = if (v1 - v0).abs() > 1e-12 {
@@ -232,55 +359,45 @@ pub fn extract_isosurface(
                         } else {
                             0.5
                         };
-                        let p0 = grid_to_world_angstrom(
-                            grid,
-                            corners[c0].0 as f64,
-                            corners[c0].1 as f64,
-                            corners[c0].2 as f64,
-                        );
-                        let p1 = grid_to_world_angstrom(
-                            grid,
-                            corners[c1].0 as f64,
-                            corners[c1].1 as f64,
-                            corners[c1].2 as f64,
-                        );
-                        let n0 = grad_at(corners[c0].0, corners[c0].1, corners[c0].2);
-                        let n1 = grad_at(corners[c1].0, corners[c1].1, corners[c1].2);
-                        vert_list[edge_i] = p0.lerp(p1, t);
+                        let p0 = pos_at(a.0, a.1, a.2);
+                        let p1 = pos_at(b.0, b.1, b.2);
+                        let vp = p0.lerp(p1, t);
+                        let n0 = grad_at(a.0, a.1, a.2);
+                        let n1 = grad_at(b.0, b.1, b.2);
                         let interp_n = n0.lerp(n1, t).normalize_or_zero();
-                        norm_list[edge_i] = if interp_n.length_squared() > 0.1 {
+                        let vn = if interp_n.length_squared() > 0.1 {
                             interp_n
                         } else {
                             Vec3::Y
                         };
+                        let col = if let Some(sampler) = &mapped_sampler {
+                            if let Some(sv) = sampler.sample_angstrom(vp) {
+                                mapped_rainbow_color(sv, sampler.min_val, sampler.max_val, base_color[3])
+                            } else {
+                                base_color
+                            }
+                        } else {
+                            base_color
+                        };
+
+                        let new_idx = local.vertices.len() as u32;
+                        local.vertices.push(vp.to_array());
+                        local.normals.push(vn.to_array());
+                        local.colors.push(col);
+                        edge_cache.insert(key, new_idx);
+                        vert_indices[edge_i] = new_idx;
                     }
 
                     let tri_row = &TRI_TABLE[cube_idx];
                     let mut k = 0;
                     while k + 2 < 16 && tri_row[k] >= 0 {
-                        let e0 = tri_row[k] as usize;
-                        let e1 = tri_row[k + 1] as usize;
-                        let e2 = tri_row[k + 2] as usize;
-                        let base_v = local.vertices.len() as u32;
-                        for e in [e0, e1, e2] {
-                            let vp = vert_list[e];
-                            let col = if let Some((sec, m_min, m_max)) = mapped_field {
-                                if let Some(sv) = sample_world_angstrom(sec, vp) {
-                                    mapped_rainbow_color(sv, m_min, m_max, base_color[3])
-                                } else {
-                                    base_color
-                                }
-                            } else {
-                                base_color
-                            };
-                            local.vertices.push(vp.to_array());
-                            local.normals.push(norm_list[e].to_array());
-                            local.colors.push(col);
-                        }
+                        let i0 = vert_indices[tri_row[k] as usize];
+                        let i1 = vert_indices[tri_row[k + 1] as usize];
+                        let i2 = vert_indices[tri_row[k + 2] as usize];
                         if invert_normals {
-                            local.indices.extend_from_slice(&[base_v, base_v + 2, base_v + 1]);
+                            local.indices.extend_from_slice(&[i0, i2, i1]);
                         } else {
-                            local.indices.extend_from_slice(&[base_v, base_v + 1, base_v + 2]);
+                            local.indices.extend_from_slice(&[i0, i1, i2]);
                         }
                         k += 3;
                     }
@@ -290,7 +407,9 @@ pub fn extract_isosurface(
         })
         .collect();
 
-    let mut combined = IsosurfaceMesh::empty();
+    let total_v: usize = slices.iter().map(|s| s.vertices.len()).sum();
+    let total_i: usize = slices.iter().map(|s| s.indices.len()).sum();
+    let mut combined = IsosurfaceMesh::with_capacity(total_v, total_i);
     for s in slices {
         combined.append(s);
     }

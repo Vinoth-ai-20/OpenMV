@@ -6,7 +6,7 @@
 //! - LMB Double-Click: Connected Fragment Selection
 //! - LMB Click: Build Place/Graft, Select Toggle, or Inquire
 
-use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui};
+use egui::{Pos2, Rect, Response, Sense, Ui};
 use glam::{Quat, Vec3};
 use molecular_geometry::{collect_subtree, reorient_principal_axes, symmetrize_molecule, SymmetryTolerance};
 use molecular_renderer::{ArcballCamera, pick_atom};
@@ -19,6 +19,7 @@ use molecule_model::AtomKind;
 use crate::{DockTab, ToolMode, ViewportState, WorkbenchState};
 use crate::calc_setup_ui::quick_launch_active_setup;
 use crate::help_system::HelpTopic;
+use crate::icons::{Icon, icon_button};
 
 pub struct MouseContextActions {
     pub camera_moved: bool,
@@ -95,43 +96,47 @@ pub fn handle_viewport_interaction(
         return false;
     }
 
-    // 2. Rubberband & Brush Selection LMB Drags
+    // 2. Rubberband & Brush Selection LMB Drags (rendered post-3D-pass in draw_viewport)
+    if state.tool_mode != ToolMode::SelectRubberband {
+        state.rubberband_start = None;
+        state.rubberband_current = None;
+    }
+    if state.tool_mode == ToolMode::SelectBrush {
+        state.brush_cursor = if response.hovered() || response.dragged_by(egui::PointerButton::Primary) {
+            pointer_pos
+        } else {
+            None
+        };
+    } else {
+        state.brush_cursor = None;
+    }
+
     if state.tool_mode == ToolMode::SelectRubberband {
         if response.drag_started_by(egui::PointerButton::Primary) {
-            state.rubberband_start = pointer_pos;
+            state.rubberband_start = response.interact_pointer_pos().or(pointer_pos);
+            state.rubberband_current = state.rubberband_start;
         }
         if response.dragged_by(egui::PointerButton::Primary)
-            && let (Some(p0), Some(p1)) = (state.rubberband_start, pointer_pos)
+            && let Some(p1) = pointer_pos.or_else(|| response.interact_pointer_pos())
         {
-            let sel_rect = Rect::from_two_pos(p0, p1);
-            ui.painter().rect_filled(
-                sel_rect,
-                2.0,
-                Color32::from_rgba_unmultiplied(70, 160, 255, 45),
-            );
-            ui.painter().rect_stroke(
-                sel_rect,
-                2.0,
-                Stroke::new(1.5, Color32::from_rgb(100, 195, 255)),
-                egui::StrokeKind::Outside,
-            );
+            state.rubberband_current = Some(p1);
         }
-        if response.drag_stopped_by(egui::PointerButton::Primary)
-            && let (Some(p0), Some(p1)) = (state.rubberband_start.take(), pointer_pos)
-        {
-            let sel_rect = Rect::from_two_pos(p0, p1);
-            apply_box_selection(sel_rect, rect, vp, state, modifiers);
-            sync_camera_target_after_selection(vp, state);
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            let start = state.rubberband_start.take();
+            let end = pointer_pos
+                .or_else(|| response.interact_pointer_pos())
+                .or_else(|| state.rubberband_current.take());
+            state.rubberband_current = None;
+            if let (Some(p0), Some(p1)) = (start, end) {
+                let sel_rect = Rect::from_two_pos(p0, p1);
+                apply_box_selection(sel_rect, rect, vp, state, modifiers);
+                sync_camera_target_after_selection(vp, state);
+            }
         }
     } else if state.tool_mode == ToolMode::SelectBrush
         && response.dragged_by(egui::PointerButton::Primary)
         && let Some(pos) = pointer_pos
     {
-        ui.painter().circle_stroke(
-            pos,
-            24.0,
-            Stroke::new(1.5, Color32::from_rgb(110, 225, 160)),
-        );
         apply_brush_selection(pos, 24.0, rect, vp, state, modifiers);
         sync_camera_target_after_selection(vp, state);
     } else if response.dragged_by(egui::PointerButton::Primary) {
@@ -243,58 +248,65 @@ pub fn handle_viewport_interaction(
             ui.separator();
         }
 
+        let tint = state.theme_tokens.text;
+
         ui.menu_button("File", |ui| {
-            if ui.button("Open File...").clicked() {
+            if icon_button(ui, Icon::FileOpen, "Open File...", tint).clicked() {
                 ui.close();
                 state.open_file_dialog();
             }
-            if ui.button("Save Gaussian Input (.gjf)...").clicked() {
+            if icon_button(ui, Icon::FileSave, "Save Gaussian Input (.gjf)...", tint).clicked() {
                 ui.close();
                 state.save_gjf_dialog();
             }
-            if ui.button("Preferences...").clicked() {
+            if icon_button(ui, Icon::Preferences, "Preferences...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::Preferences);
             }
         });
 
         ui.menu_button("Edit", |ui| {
-            if ui.button("Cut\tCtrl+X").clicked() {
+            if icon_button(ui, Icon::Cut, "Cut\tCtrl+X", tint).clicked() {
                 ui.close();
                 state.copy_selection_to_clipboard(true);
             }
-            if ui.button("Copy\tCtrl+C").clicked() {
+            if icon_button(ui, Icon::Copy, "Copy\tCtrl+C", tint).clicked() {
                 ui.close();
                 state.copy_selection_to_clipboard(false);
             }
-            if ui.button("Delete Selected\tDel").clicked() {
+            if icon_button(ui, Icon::Delete, "Delete Selected\tDel", tint).clicked() {
                 ui.close();
                 state.delete_selected_atoms();
             }
             ui.separator();
-            if ui.button("Symmetrize").clicked() {
+            if icon_button(ui, Icon::AtomList, "Atom List Editor...", tint).clicked() {
+                ui.close();
+                *requested_tab = Some(DockTab::AtomListEditor);
+            }
+            ui.separator();
+            if icon_button(ui, Icon::Symmetrize, "Symmetrize", tint).clicked() {
                 ui.close();
                 if let Some(mut next) = state.active_molecule().cloned() {
                     let pg = symmetrize_molecule(&mut next, SymmetryTolerance::Loose);
                     state.apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
                 }
             }
-            if ui.button("Reorient").clicked() {
+            if icon_button(ui, Icon::Orbit, "Reorient", tint).clicked() {
                 ui.close();
                 if let Some(mut next) = state.active_molecule().cloned() {
                     reorient_principal_axes(&mut next);
                     state.apply_molecule_edit("Reorient Principal Axes", next);
                 }
             }
-            if ui.button("Rebond").clicked() {
+            if icon_button(ui, Icon::Rebond, "Rebond", tint).clicked() {
                 ui.close();
                 state.rebond_active();
             }
-            if ui.button("Clean").clicked() {
+            if icon_button(ui, Icon::Clean, "Clean", tint).clicked() {
                 ui.close();
                 state.clean_active();
             }
-            if ui.button("Mirror Invert").clicked() {
+            if icon_button(ui, Icon::Delete, "Mirror Invert", tint).clicked() {
                 ui.close();
                 if let Some(mut next) = state.active_molecule().cloned() {
                     let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
@@ -305,29 +317,37 @@ pub fn handle_viewport_interaction(
         });
 
         ui.menu_button("Tools", |ui| {
-            if ui.button("Builder Panel...").clicked() {
+            if icon_button(ui, Icon::PeriodicTable, "Molecule Builder & Periodic Table...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::BuilderPalette);
             }
-            if ui.button("Gaussian / ORCA Calc Setup...").clicked() {
+            if icon_button(ui, Icon::AtomList, "Atom List Editor...", tint).clicked() {
+                ui.close();
+                *requested_tab = Some(DockTab::AtomListEditor);
+            }
+            if icon_button(ui, Icon::CalcSetup, "Gaussian / ORCA Calc Setup...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::CalcSetup);
             }
-            if ui.button("Molecule Group Table...").clicked() {
+            if icon_button(ui, Icon::JobCluster, "Job Manager & Clusters...", tint).clicked() {
+                ui.close();
+                *requested_tab = Some(DockTab::CurrentJobs);
+            }
+            if icon_button(ui, Icon::WindowLayout, "Molecule Group Table...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::MoleculeGroupTable);
             }
         });
 
         ui.menu_button("Builder", |ui| {
-            for (lbl, cat) in [
-                ("Element Fragment...", FragmentCategory::ElementHybrid),
-                ("Ring Fragment...", FragmentCategory::Ring),
-                ("R-Group Fragment...", FragmentCategory::RGroup),
-                ("Biological Fragment...", FragmentCategory::Biological),
-                ("Custom Fragment...", FragmentCategory::Custom),
+            for (icon, lbl, cat) in [
+                (Icon::PeriodicTable, "Element Fragment...", FragmentCategory::ElementHybrid),
+                (Icon::Clean, "Ring Fragment...", FragmentCategory::Ring),
+                (Icon::Rebond, "R-Group Fragment...", FragmentCategory::RGroup),
+                (Icon::Symmetrize, "Biological Fragment...", FragmentCategory::Biological),
+                (Icon::BuildAtom, "Custom Fragment...", FragmentCategory::Custom),
             ] {
-                if ui.button(lbl).clicked() {
+                if icon_button(ui, icon, lbl, tint).clicked() {
                     ui.close();
                     state.active_category = cat;
                     state.armed_custom_fragment = None;
@@ -339,7 +359,7 @@ pub fn handle_viewport_interaction(
                 }
             }
             ui.separator();
-            if ui.button("Place Fragment at Centroid of Selected Atoms").clicked() {
+            if icon_button(ui, Icon::SelectClick, "Place Fragment at Centroid of Selected Atoms", tint).clicked() {
                 ui.close();
                 if let Some(mut next) = state.active_molecule().cloned() {
                     let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
@@ -347,23 +367,23 @@ pub fn handle_viewport_interaction(
                     state.apply_molecule_edit("Place Centroid Dummy", next);
                 }
             }
-            if ui.button("Modify Bond / Angle / Dihedral...").clicked() {
+            if icon_button(ui, Icon::BuildAtom, "Modify Bond / Angle / Dihedral...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::StructureEditors);
             }
-            if ui.button("Inquire...").clicked() {
+            if icon_button(ui, Icon::Inquire, "Inquire...", tint).clicked() {
                 ui.close();
                 state.tool_mode = ToolMode::Inquire;
             }
             ui.separator();
-            if ui.button("Add Valence").clicked() {
+            if icon_button(ui, Icon::AddH, "Add Valence", tint).clicked() {
                 ui.close();
                 if let Some(mut next) = state.active_molecule().cloned() {
                     let added = add_valence_hydrogens(&mut next);
                     state.apply_molecule_edit(&format!("Add Valence ({added} H)"), next);
                 }
             }
-            if ui.button("Delete Atom").clicked() {
+            if icon_button(ui, Icon::Delete, "Delete Atom", tint).clicked() {
                 ui.close();
                 if let Some(atom_idx) = state.context_atom
                     && let Some(mol) = state.active_molecule_mut()
@@ -374,7 +394,7 @@ pub fn handle_viewport_interaction(
                 }
                 state.delete_selected_atoms();
             }
-            if ui.button("Invert Atom").clicked() {
+            if icon_button(ui, Icon::Delete, "Invert Atom", tint).clicked() {
                 ui.close();
                 if let Some(mut next) = state.active_molecule().cloned() {
                     let sel: Vec<usize> = if next.selection.atoms.is_empty() {
@@ -387,26 +407,26 @@ pub fn handle_viewport_interaction(
                 }
             }
             ui.separator();
-            if ui.button("Select Atoms by Clicking").clicked() {
+            if icon_button(ui, Icon::SelectClick, "Select Atoms by Clicking", tint).clicked() {
                 ui.close();
                 state.tool_mode = ToolMode::SelectClick;
             }
-            if ui.button("Select Atoms by Rubberband").clicked() {
+            if icon_button(ui, Icon::BoxSelect, "Select Atoms by Rubberband", tint).clicked() {
                 ui.close();
                 state.tool_mode = ToolMode::SelectRubberband;
             }
-            if ui.button("Select Atoms by Brush").clicked() {
+            if icon_button(ui, Icon::BrushSelect, "Select Atoms by Brush", tint).clicked() {
                 ui.close();
                 state.tool_mode = ToolMode::SelectBrush;
             }
-            if ui.button("Deselect All Atoms").clicked() {
+            if icon_button(ui, Icon::SelectClick, "Deselect All Atoms", tint).clicked() {
                 ui.close();
                 if let Some(mol) = state.active_molecule_mut() {
                     mol.selection.clear();
                 }
                 sync_camera_target_after_selection(vp, state);
             }
-            if ui.button("Select All Atoms").clicked() {
+            if icon_button(ui, Icon::BoxSelect, "Select All Atoms", tint).clicked() {
                 ui.close();
                 if let Some(mol) = state.active_molecule_mut() {
                     let n = mol.atoms.len();
@@ -417,62 +437,75 @@ pub fn handle_viewport_interaction(
         });
 
         ui.menu_button("View", |ui| {
-            if ui.button("Center / Fit View").clicked() {
+            if icon_button(ui, Icon::Orbit, "Isometric View (Ortho)", tint).clicked() {
+                ui.close();
+                vp.camera.set_isometric();
+                if let Some(mol) = state.active_molecule() {
+                    let s = molecular_renderer::RenderScene::from_options(mol, &vp.options, None, None, None);
+                    vp.camera.fit_bounds(s.center, s.radius);
+                }
+            }
+            if icon_button(ui, Icon::Orbit, "Center / Fit View", tint).clicked() {
                 ui.close();
                 if let Some(mol) = state.active_molecule() {
                     let s = molecular_renderer::RenderScene::from_options(mol, &vp.options, None, None, None);
                     vp.camera.fit_bounds(s.center, s.radius);
                 }
             }
+            ui.checkbox(&mut vp.options.show_xy_plane, "Show XY Reference Plane Grid");
+            let mut iso = !vp.camera.perspective;
+            if ui.checkbox(&mut iso, "Isometric / Orthographic Projection").changed() {
+                vp.camera.perspective = !iso;
+            }
             ui.checkbox(&mut vp.options.show_hydrogens, "Hydrogens");
             ui.checkbox(&mut vp.options.show_dummy_atoms, "Dummies / Tv");
             ui.checkbox(&mut vp.options.show_bond_lengths, "Bond Lengths");
-            if ui.button("Display Format / Preferences...").clicked() {
+            if icon_button(ui, Icon::Preferences, "Display Format / Preferences...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::Preferences);
             }
         });
 
         ui.menu_button("Calculate", |ui| {
-            if ui.button("Gaussian / ORCA Setup...").clicked() {
+            if icon_button(ui, Icon::CalcSetup, "Gaussian / ORCA Setup...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::CalcSetup);
             }
-            if ui.button("Quick Launch Active Setup").clicked() {
+            if icon_button(ui, Icon::BuildAtom, "Quick Launch Active Setup", tint).clicked() {
                 ui.close();
                 quick_launch_active_setup(state);
             }
-            if ui.button("Current Jobs...").clicked() {
+            if icon_button(ui, Icon::JobCluster, "Job Manager & Clusters...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::CurrentJobs);
             }
         });
 
         ui.menu_button("Results", |ui| {
-            if ui.button("Summary & Inspector...").clicked() {
+            if icon_button(ui, Icon::LogFile, "Summary & Inspector...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::InspectorAndGjf);
             }
-            if ui.button("Surfaces / Contours...").clicked() {
+            if icon_button(ui, Icon::Surfaces, "Surfaces / Contours...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::SurfacesAndContours);
             }
-            if ui.button("Vibrations & Spectra...").clicked() {
+            if icon_button(ui, Icon::Spectra, "Vibrations & Spectra...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::ResultsAndSpectra);
             }
-            if ui.button("3D Results Visualizer...").clicked() {
+            if icon_button(ui, Icon::Graph3D, "3D Results Visualizer...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::Graph3D);
             }
-            if ui.button("View / Edit File...").clicked() {
+            if icon_button(ui, Icon::LogFile, "Log & Output Viewer...", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::ViewFile);
             }
         });
 
         ui.menu_button("Help", |ui| {
-            if ui.button("Interactive Tutorials (F1)...").clicked() {
+            if icon_button(ui, Icon::Help, "Interactive Tutorials (F1)...", tint).clicked() {
                 ui.close();
                 state.help_ui.active_topic = HelpTopic::MouseNavigation;
                 state.help_ui.open_tutorial_requested = true;
@@ -637,14 +670,18 @@ fn apply_box_selection(
     if !modifiers.shift && !modifiers.ctrl {
         mol.selection.clear();
     }
+    let vp_mat = vp.camera.view_proj_matrix(viewport_rect);
     for (i, atom) in mol.atoms.iter().enumerate() {
         let p = Vec3::new(
             atom.position[0] as f32,
             atom.position[1] as f32,
             atom.position[2] as f32,
         );
-        if let Some(sp) = vp.camera.project_to_screen(p, viewport_rect)
-            && sel_rect.contains(sp)
+        if let Some(sp) = molecular_renderer::ArcballCamera::project_point_with_vp(
+            &vp_mat,
+            p,
+            viewport_rect,
+        ) && sel_rect.contains(sp)
         {
             if modifiers.ctrl {
                 mol.selection.atoms.remove(&i);
@@ -667,14 +704,18 @@ fn apply_brush_selection(
         return;
     };
     let r2 = radius_px * radius_px;
+    let vp_mat = vp.camera.view_proj_matrix(viewport_rect);
     for (i, atom) in mol.atoms.iter().enumerate() {
         let p = Vec3::new(
             atom.position[0] as f32,
             atom.position[1] as f32,
             atom.position[2] as f32,
         );
-        if let Some(sp) = vp.camera.project_to_screen(p, viewport_rect)
-            && sp.distance_sq(cursor) <= r2
+        if let Some(sp) = molecular_renderer::ArcballCamera::project_point_with_vp(
+            &vp_mat,
+            p,
+            viewport_rect,
+        ) && sp.distance_sq(cursor) <= r2
         {
             if modifiers.ctrl {
                 mol.selection.atoms.remove(&i);

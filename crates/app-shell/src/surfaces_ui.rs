@@ -35,6 +35,7 @@ pub struct SurfaceUiState {
     pub contour_fraction: f32,
     pub contour_levels: usize,
     pub dirty: bool,
+    pub revision: u64,
     pub cached_surfaces: Vec<SurfaceRenderMesh>,
     pub cached_contours: Vec<ContourSegment>,
 }
@@ -59,6 +60,7 @@ impl Default for SurfaceUiState {
             contour_fraction: 0.5,
             contour_levels: 5,
             dirty: true,
+            revision: 0,
             cached_surfaces: Vec::new(),
             cached_contours: Vec::new(),
         }
@@ -88,6 +90,7 @@ impl SurfaceUiState {
     }
 
     fn rebuild_caches(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.cached_surfaces.clear();
         self.cached_contours.clear();
 

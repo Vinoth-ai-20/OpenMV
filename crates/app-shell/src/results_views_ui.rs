@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use egui::{Color32, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
-use molecular_renderer::{ArcballCamera, MoleculeRenderCallback, RenderScene};
+use molecular_renderer::{MoleculeRenderCallback, RenderScene};
 use molecular_visualization::DisplayOptions;
 use molecule_builder::place_fragment;
 use molecule_model::Molecule;
@@ -17,37 +17,84 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
     let Some(tpl) = state.active_fragment() else {
         return;
     };
-    ui.horizontal(|ui| {
-        ui.strong("Builder Fragment:");
-        ui.label(RichText::new(&tpl.name).color(Color32::from_rgb(165, 210, 255)));
-    });
 
-    let mut preview_mol = Molecule::new(0, tpl.name.clone());
-    let _ = place_fragment(&mut preview_mol, &tpl, [0.0, 0.0, 0.0]);
-    if tpl.id == "el_ghost" {
-        for atom in &mut preview_mol.atoms {
-            if atom.kind == molecule_model::AtomKind::Dummy {
-                atom.kind = molecule_model::AtomKind::Ghost;
+    let scene = if let Some((cached_name, cached_scene)) = &state.builder_preview_scene
+        && cached_name == &tpl.name
+    {
+        Arc::clone(cached_scene)
+    } else {
+        let mut preview_mol = Molecule::new(0, tpl.name.clone());
+        let _ = place_fragment(&mut preview_mol, &tpl, [0.0, 0.0, 0.0]);
+        if tpl.id == "el_ghost" {
+            for atom in &mut preview_mol.atoms {
+                if atom.kind == molecule_model::AtomKind::Dummy {
+                    atom.kind = molecule_model::AtomKind::Ghost;
+                }
             }
         }
-    }
-    let opts = DisplayOptions::default();
-    let scene = Arc::new(RenderScene::from_options(&preview_mol, &opts, None, None, None));
-    let mut cam = ArcballCamera::default();
-    cam.fit_bounds(scene.center, scene.radius.max(1.2));
+        let opts = DisplayOptions::default();
+        let built = Arc::new(RenderScene::from_options(&preview_mol, &opts, None, None, None));
+        state.builder_preview_scene = Some((tpl.name.clone(), Arc::clone(&built)));
+        built
+    };
 
-    let width = ui.available_width().max(120.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 130.0), Sense::click());
+    if state.builder_preview_tpl_name != tpl.name {
+        state.builder_preview_tpl_name = tpl.name.clone();
+        state.builder_preview_camera.set_isometric();
+        state.builder_preview_camera.fit_bounds(scene.center, scene.radius.max(1.25));
+    }
+
+    ui.horizontal(|ui| {
+        ui.strong("3D Preview");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Reset").on_hover_text("Reset Isometric View").clicked() {
+                state.builder_preview_camera.set_isometric();
+                state.builder_preview_camera.fit_bounds(scene.center, scene.radius.max(1.25));
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&tpl.name)
+                        .color(Color32::from_rgb(165, 210, 255))
+                        .small(),
+                )
+                .truncate(),
+            );
+        });
+    });
+
+    let width = ui.available_width().max(180.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 168.0), Sense::click_and_drag());
     with_tip(&resp, ui, HelpTopic::BuilderFragments, &mut state.help_ui);
+
+    if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Secondary) {
+        let d = resp.drag_delta();
+        state.builder_preview_camera.orbit(d.x, d.y);
+    }
+    if resp.hovered() {
+        let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.5 {
+            state.builder_preview_camera.zoom((1.0 - scroll * 0.0025).clamp(0.7, 1.4));
+        }
+    }
+    if resp.double_clicked() {
+        state.builder_preview_camera.set_isometric();
+        state.builder_preview_camera.fit_bounds(scene.center, scene.radius.max(1.25));
+    }
 
     let bg = state.theme_tokens.toolbar_bg;
     ui.painter().rect_filled(rect, 4.0, bg);
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, state.theme_tokens.border_variant),
+        egui::StrokeKind::Inside,
+    );
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         MoleculeRenderCallback {
             slot_id: 100_001,
             scene,
-            camera: cam,
+            camera: state.builder_preview_camera.clone(),
             viewport_size: [rect.width(), rect.height()],
             fog_color_density: [
                 f32::from(bg.r()) / 255.0,
@@ -58,6 +105,13 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
             clip_params: [0.0, -0.5, -80.0, 5.0],
         },
     ));
+    ui.painter().text(
+        rect.left_bottom() + egui::vec2(6.0, -4.0),
+        egui::Align2::LEFT_BOTTOM,
+        "Drag to rotate · Scroll to zoom · Dbl-click reset",
+        egui::FontId::proportional(9.5),
+        state.theme_tokens.text_muted,
+    );
 }
 
 pub fn draw_molecule_group_table(ui: &mut Ui, state: &mut WorkbenchState) {
@@ -125,11 +179,35 @@ pub fn draw_molecule_group_table(ui: &mut Ui, state: &mut WorkbenchState) {
 }
 
 pub fn draw_view_file_panel(ui: &mut Ui, state: &mut WorkbenchState) {
-    ui.heading("View / Edit Active Input & Loaded File");
+    let tokens = state.theme_tokens.clone();
+    ui.horizontal(|ui| {
+        let (ir, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+        crate::icons::paint_icon(ui.painter(), ir, crate::icons::Icon::LogFile, tokens.text_accent);
+        ui.heading("Log & Output Viewer");
+    });
+    if let Some(log) = &state.active_log {
+        let term_badge = if log.normal_termination {
+            ("Normal termination", tokens.status_success)
+        } else {
+            ("Incomplete / Warning", tokens.status_warning)
+        };
+        ui.horizontal_wrapped(|ui| {
+            crate::zed_widgets::zed_status_dot(ui, &tokens, term_badge.1, term_badge.0);
+            ui.label(
+                RichText::new(format!(
+                    "Opt steps: {} | Modes: {}",
+                    log.optimization_steps.len(),
+                    log.normal_modes.len()
+                ))
+                .small()
+                .color(tokens.text_muted),
+            );
+        });
+    }
     if let Some(path) = state.last_opened_path.clone() {
         ui.horizontal(|ui| {
-            ui.label(format!("Loaded File: {}", path.display()));
-            if ui.button("Refresh From Disk").clicked() {
+            ui.label(RichText::new(format!("Source: {}", path.display())).small().color(tokens.text_muted));
+            if ui.small_button("Refresh").clicked() {
                 state.open_path(&path);
             }
         });
@@ -137,25 +215,62 @@ pub fn draw_view_file_panel(ui: &mut Ui, state: &mut WorkbenchState) {
     if state.file_viewer_text.is_empty() && let Some(group) = state.active_group() {
         state.file_viewer_text = state.calc_setup_ui.spec.render_gjf(group);
     }
-    ui.horizontal(|ui| {
-        if ui.button("Generate Active .gjf Deck").clicked()
+    ui.horizontal_wrapped(|ui| {
+        if crate::icons::icon_button(ui, crate::icons::Icon::CalcSetup, "View .gjf Deck", tokens.text).clicked()
             && let Some(group) = state.active_group()
         {
             state.file_viewer_text = state.calc_setup_ui.spec.render_gjf(group);
         }
-        if ui.button("Save Viewed Text...").clicked()
-            && let Some(path) = rfd::FileDialog::new().set_file_name("molecule.gjf").save_file()
+        if let Some(job) = state.job_manager.jobs.last()
+            && crate::icons::icon_button(ui, crate::icons::Icon::LogFile, "Tail Latest Job .log", tokens.text_accent).clicked()
+        {
+            if let Ok(txt) = std::fs::read_to_string(&job.output_path) {
+                state.file_viewer_text = txt;
+            } else if !job.log_tail.is_empty() {
+                state.file_viewer_text = job.log_tail.join("\n");
+            }
+        }
+        if crate::icons::icon_button(ui, crate::icons::Icon::FileSave, "Save Text...", tokens.text).clicked()
+            && let Some(path) = rfd::FileDialog::new().set_file_name("molecule.log").save_file()
             && std::fs::write(&path, &state.file_viewer_text).is_ok()
         {
             state.status_message = format!("Saved {}", path.display());
         }
+        ui.separator();
+        ui.toggle_value(&mut state.file_viewer_edit_mode, "Edit Text");
     });
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.add(
-            egui::TextEdit::multiline(&mut state.file_viewer_text)
-                .code_editor()
-                .desired_width(f32::INFINITY)
-                .desired_rows(18),
+    ui.separator();
+    if state.file_viewer_edit_mode {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut state.file_viewer_text)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(28),
+            );
+        });
+    } else {
+        let total_lines = state.ensure_viewer_line_ranges();
+        let row_h = 16.0_f32;
+        egui::ScrollArea::both().auto_shrink([false, false]).show_rows(
+            ui,
+            row_h,
+            total_lines,
+            |ui, row_range| {
+                for idx in row_range {
+                    let (start, end) = state.file_viewer_line_ranges[idx];
+                    let line = &state.file_viewer_text[start..end];
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(line)
+                                .monospace()
+                                .size(12.0)
+                                .color(tokens.text),
+                        )
+                        .extend(),
+                    );
+                }
+            },
         );
-    });
+    }
 }

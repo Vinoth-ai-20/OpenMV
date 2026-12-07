@@ -104,8 +104,14 @@ pub fn parse_log_file(path: &Path) -> Result<GaussianLogData, LogError> {
     }
 }
 
-pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLogData, LogError> {
-    let mut lines = reader.lines();
+fn next_line_reusing<R: BufRead>(reader: &mut R, buf: &mut String) -> Result<bool, LogError> {
+    buf.clear();
+    Ok(reader.read_line(buf)? > 0)
+}
+
+pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<GaussianLogData, LogError> {
+    let mut line = String::with_capacity(256);
+    let mut sub_line = String::with_capacity(256);
     let mut route: Option<String> = None;
     let mut normal_termination = false;
     let mut charge: i32 = 0;
@@ -128,8 +134,7 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
     let mut saw_hp_modes = false;
     let mut pending_modes: Vec<NormalMode> = Vec::new();
 
-    while let Some(line_res) = lines.next() {
-        let line = line_res?;
+    while next_line_reusing(&mut reader, &mut line)? {
         let trimmed = line.trim();
 
         if route.is_none() && trimmed.starts_with('#') {
@@ -138,21 +143,26 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
         }
 
         if let Some(rest) = trimmed.strip_prefix("Charge =") {
-            let toks: Vec<&str> = rest.split_whitespace().collect();
-            if let Some(c) = toks.first().and_then(|s| s.parse::<i32>().ok()) {
+            let mut toks = rest.split_whitespace();
+            if let Some(c) = toks.next().and_then(|s| s.parse::<i32>().ok()) {
                 charge = c;
             }
-            if let Some(pos) = toks.iter().position(|&t| t == "Multiplicity")
-                && let Some(m) = toks.get(pos + 2).and_then(|s| s.parse::<u16>().ok()) {
-                    multiplicity = m;
+            while let Some(t) = toks.next() {
+                if t == "Multiplicity" {
+                    let _eq = toks.next();
+                    if let Some(m) = toks.next().and_then(|s| s.parse::<u16>().ok()) {
+                        multiplicity = m;
+                    }
+                    break;
                 }
+            }
             continue;
         }
 
         if trimmed.starts_with("Input orientation:") || trimmed.starts_with("Standard orientation:") {
             // Skip 4 header lines: ---- / Center Atomic ... / Coordinates ... / ----
             for _ in 0..4 {
-                if lines.next().is_none() {
+                if !next_line_reusing(&mut reader, &mut sub_line)? {
                     break;
                 }
             }
@@ -160,18 +170,20 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
             mol.charge = charge;
             mol.multiplicity = multiplicity;
             mol.metadata.source_format = Some("log".into());
-            while let Some(Ok(atom_line)) = lines.next() {
-                let at = atom_line.trim();
+            while next_line_reusing(&mut reader, &mut sub_line)? {
+                let at = sub_line.trim();
                 if at.starts_with("----") {
                     break;
                 }
-                let cols: Vec<&str> = at.split_whitespace().collect();
-                if cols.len() >= 6
+                let mut cols = at.split_whitespace();
+                let _c0 = cols.next();
+                if let (Some(c1), Some(_c2), Some(c3), Some(c4), Some(c5)) =
+                    (cols.next(), cols.next(), cols.next(), cols.next(), cols.next())
                     && let (Ok(z), Ok(x), Ok(y), Ok(z_coord)) = (
-                        cols[1].parse::<u8>(),
-                        cols[3].parse::<f64>(),
-                        cols[4].parse::<f64>(),
-                        cols[5].parse::<f64>(),
+                        c1.parse::<u8>(),
+                        c3.parse::<f64>(),
+                        c4.parse::<f64>(),
+                        c5.parse::<f64>(),
                     ) {
                         let el = Element::from_atomic_number(z).unwrap_or(Element::DUMMY);
                         mol.add_atom(Atom::new(el, [x, y, z_coord]));
@@ -197,9 +209,9 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
         if trimmed.starts_with("Maximum Force") {
             let max_f = trimmed.split_whitespace().nth(2).and_then(|s| s.parse::<f64>().ok());
             let mut rms_f = None;
-            if let Some(Ok(next_line)) = lines.next()
-                && (next_line.trim().starts_with("RMS     Force") || next_line.trim().starts_with("RMS Force")) {
-                    rms_f = next_line.split_whitespace().nth(2).and_then(|s| s.parse::<f64>().ok());
+            if next_line_reusing(&mut reader, &mut sub_line)?
+                && (sub_line.trim().starts_with("RMS     Force") || sub_line.trim().starts_with("RMS Force")) {
+                    rms_f = sub_line.split_whitespace().nth(2).and_then(|s| s.parse::<f64>().ok());
                 }
             optimization_steps.push(OptimizationStep {
                 step_index: optimization_steps.len() + 1,
@@ -211,18 +223,16 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
         }
 
         if trimmed.starts_with("Mulliken charges:") || trimmed.starts_with("Mulliken atomic charges:") {
-            let _ = lines.next(); // column header
+            let _ = next_line_reusing(&mut reader, &mut sub_line)?; // column header
             let mut charges = Vec::new();
-            while let Some(Ok(qline)) = lines.next() {
-                let qt = qline.trim();
+            while next_line_reusing(&mut reader, &mut sub_line)? {
+                let qt = sub_line.trim();
                 if qt.starts_with("Sum of Mulliken") || qt.is_empty() {
                     break;
                 }
-                let cols: Vec<&str> = qt.split_whitespace().collect();
-                if cols.len() >= 3
-                    && let Ok(q) = cols[2].parse::<f64>() {
-                        charges.push(q);
-                    }
+                if let Some(q) = qt.split_whitespace().nth(2).and_then(|s| s.parse::<f64>().ok()) {
+                    charges.push(q);
+                }
             }
             if !charges.is_empty() {
                 last_mulliken = charges;
@@ -231,19 +241,27 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
         }
 
         if trimmed.starts_with("Dipole moment (field-independent basis, Debye):") {
-            if let Some(Ok(dline)) = lines.next() {
-                let toks: Vec<&str> = dline.split_whitespace().collect();
+            if next_line_reusing(&mut reader, &mut sub_line)? {
+                let mut toks = sub_line.split_whitespace();
                 // X= ... Y= ... Z= ... Tot= ...
-                if toks.len() >= 8
-                    && let (Ok(x), Ok(y), Ok(z), Ok(tot)) = (
-                        toks[1].parse::<f64>(),
-                        toks[3].parse::<f64>(),
-                        toks[5].parse::<f64>(),
-                        toks[7].parse::<f64>(),
-                    ) {
-                        dipole_debye = Some([x, y, z]);
-                        dipole_total_debye = Some(tot);
-                    }
+                if let (Some(_), Some(sx), Some(_), Some(sy), Some(_), Some(sz), Some(_), Some(st)) = (
+                    toks.next(),
+                    toks.next(),
+                    toks.next(),
+                    toks.next(),
+                    toks.next(),
+                    toks.next(),
+                    toks.next(),
+                    toks.next(),
+                ) && let (Ok(x), Ok(y), Ok(z), Ok(tot)) = (
+                    sx.parse::<f64>(),
+                    sy.parse::<f64>(),
+                    sz.parse::<f64>(),
+                    st.parse::<f64>(),
+                ) {
+                    dipole_debye = Some([x, y, z]);
+                    dipole_total_debye = Some(tot);
+                }
             }
             continue;
         }
@@ -270,13 +288,10 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
                 }
                 let sep = if is_hp { "---" } else { "--" };
                 if let Some((_, rhs)) = trimmed.split_once(sep) {
-                    let freqs: Vec<f64> = rhs
+                    let start_idx = normal_modes.len() + 1;
+                    pending_modes = rhs
                         .split_whitespace()
                         .filter_map(|s| s.parse::<f64>().ok())
-                        .collect();
-                    let start_idx = normal_modes.len() + 1;
-                    pending_modes = freqs
-                        .into_iter()
                         .enumerate()
                         .map(|(k, f)| NormalMode {
                             index: start_idx + k,
@@ -294,10 +309,7 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
             }
             if !pending_modes.is_empty() {
                 if let Some((_, rhs)) = trimmed.split_once("---").or_else(|| trimmed.split_once("--")) {
-                    let vals: Vec<f64> = rhs
-                        .split_whitespace()
-                        .filter_map(|s| s.parse::<f64>().ok())
-                        .collect();
+                    let vals = rhs.split_whitespace().filter_map(|s| s.parse::<f64>().ok());
                     if trimmed.starts_with("Reduced masses") || trimmed.starts_with("Red. masses") {
                         for (m, v) in pending_modes.iter_mut().zip(vals) {
                             m.reduced_mass = Some(v);
@@ -321,8 +333,8 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
                     // HPmodes format: Coord (1,2,3) AtomIdx Z val0 val1 ...
                     let n_pending = pending_modes.len();
                     let mut per_mode_vecs: Vec<Vec<[f64; 3]>> = vec![Vec::new(); n_pending];
-                    while let Some(Ok(vline)) = lines.next() {
-                        let vt = vline.trim();
+                    while next_line_reusing(&mut reader, &mut sub_line)? {
+                        let vt = sub_line.trim();
                         if vt.is_empty() {
                             break;
                         }
@@ -330,56 +342,58 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
                             in_freq_section = false;
                             break;
                         }
-                        let cols: Vec<&str> = vt.split_whitespace().collect();
-                        if cols.len() < 3 + n_pending {
-                            break;
-                        }
-                        let Ok(coord_axis) = cols[0].parse::<usize>() else {
+                        let mut cols = vt.split_whitespace();
+                        let (Some(c0), Some(c1), Some(_c2)) = (cols.next(), cols.next(), cols.next()) else {
                             break;
                         };
-                        let Ok(atom_idx) = cols[1].parse::<usize>() else {
+                        let Ok(coord_axis) = c0.parse::<usize>() else {
+                            break;
+                        };
+                        let Ok(atom_idx) = c1.parse::<usize>() else {
                             break;
                         };
                         if !(1..=3).contains(&coord_axis) || atom_idx == 0 {
                             break;
                         }
-                        for m_i in 0..n_pending {
-                            if per_mode_vecs[m_i].len() < atom_idx {
-                                per_mode_vecs[m_i].resize(atom_idx, [0.0; 3]);
+                        for vecs in per_mode_vecs.iter_mut().take(n_pending) {
+                            let Some(sv) = cols.next() else { break };
+                            if vecs.len() < atom_idx {
+                                vecs.resize(atom_idx, [0.0; 3]);
                             }
-                            if let Ok(v) = cols[3 + m_i].parse::<f64>() {
-                                per_mode_vecs[m_i][atom_idx - 1][coord_axis - 1] = v;
+                            if let Ok(v) = sv.parse::<f64>() {
+                                vecs[atom_idx - 1][coord_axis - 1] = v;
                             }
                         }
                     }
-                    for (m_i, mode) in pending_modes.drain(..).enumerate() {
-                        let mut m = mode;
-                        m.displacements = std::mem::take(&mut per_mode_vecs[m_i]);
-                        normal_modes.push(m);
+                    for (m_i, mut mode) in pending_modes.drain(..).enumerate() {
+                        mode.displacements = std::mem::take(&mut per_mode_vecs[m_i]);
+                        normal_modes.push(mode);
                     }
                     continue;
                 }
                 if trimmed.starts_with("Atom  AN") || trimmed.starts_with("Atom AN") {
                     let n_pending = pending_modes.len();
                     let mut per_mode_vecs: Vec<Vec<[f64; 3]>> = vec![Vec::new(); n_pending];
-                    while let Some(Ok(vline)) = lines.next() {
-                        let vt = vline.trim();
-                        let cols: Vec<&str> = vt.split_whitespace().collect();
-                        if cols.len() < 2 + 3 * n_pending {
+                    while next_line_reusing(&mut reader, &mut sub_line)? {
+                        let vt = sub_line.trim();
+                        let mut cols = vt.split_whitespace();
+                        let Some(c0) = cols.next() else { break };
+                        if c0.parse::<usize>().is_err() || cols.next().is_none() {
                             break;
                         }
-                        if cols[0].parse::<usize>().is_err() {
-                            break;
+                        let mut valid_row = true;
+                        for vecs in per_mode_vecs.iter_mut().take(n_pending) {
+                            let (Some(sx), Some(sy), Some(sz)) = (cols.next(), cols.next(), cols.next()) else {
+                                valid_row = false;
+                                break;
+                            };
+                            let dx = sx.parse::<f64>().unwrap_or(0.0);
+                            let dy = sy.parse::<f64>().unwrap_or(0.0);
+                            let dz = sz.parse::<f64>().unwrap_or(0.0);
+                            vecs.push([dx, dy, dz]);
                         }
-                        for (mode_vecs, xyz) in per_mode_vecs
-                            .iter_mut()
-                            .zip(cols[2..].as_chunks::<3>().0)
-                            .take(n_pending)
-                        {
-                            let dx = xyz[0].parse::<f64>().unwrap_or(0.0);
-                            let dy = xyz[1].parse::<f64>().unwrap_or(0.0);
-                            let dz = xyz[2].parse::<f64>().unwrap_or(0.0);
-                            mode_vecs.push([dx, dy, dz]);
+                        if !valid_row {
+                            break;
                         }
                     }
                     for (m_i, mut mode) in pending_modes.drain(..).enumerate() {
@@ -395,16 +409,16 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
         }
 
         if trimmed.starts_with("Fundamental Bands (DE w.r.t. Ground State)") {
-            while let Some(Ok(aline)) = lines.next() {
-                let at = aline.trim();
+            while next_line_reusing(&mut reader, &mut sub_line)? {
+                let at = sub_line.trim();
                 if at.is_empty() || at.starts_with("Overtones") || at.starts_with("Combination") {
                     break;
                 }
-                let cols: Vec<&str> = at.split_whitespace().collect();
-                if cols.len() >= 3
-                    && let (Ok(eh), Ok(ea)) = (cols[1].parse::<f64>(), cols[2].parse::<f64>()) {
+                let mut cols = at.split_whitespace();
+                if let (Some(label), Some(s_eh), Some(s_ea)) = (cols.next(), cols.next(), cols.next())
+                    && let (Ok(eh), Ok(ea)) = (s_eh.parse::<f64>(), s_ea.parse::<f64>()) {
                         anharmonic_fundamentals.push(AnharmonicBand {
-                            mode_label: cols[0].to_string(),
+                            mode_label: label.to_string(),
                             harmonic_cm1: eh,
                             anharmonic_cm1: ea,
                         });
@@ -441,8 +455,9 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
 
         if trimmed.starts_with("Summary of the potential surface scan:") {
             let mut saw_header = false;
-            while let Some(Ok(sline)) = lines.next() {
-                let st = sline.trim();
+            let mut vals: Vec<f64> = Vec::new();
+            while next_line_reusing(&mut reader, &mut sub_line)? {
+                let st = sub_line.trim();
                 if st.starts_with("----") {
                     if saw_header && !pes_scan_points.is_empty() {
                         break;
@@ -453,12 +468,10 @@ pub fn parse_log_reader<R: BufRead>(reader: R, name: &str) -> Result<GaussianLog
                 if st.is_empty() {
                     break;
                 }
-                let cols: Vec<&str> = st.split_whitespace().collect();
-                if cols.len() >= 3 && let Ok(step) = cols[0].parse::<usize>() {
-                    let vals: Vec<f64> = cols[1..]
-                        .iter()
-                        .filter_map(|c| c.parse::<f64>().ok())
-                        .collect();
+                let mut cols = st.split_whitespace();
+                if let Some(step) = cols.next().and_then(|s| s.parse::<usize>().ok()) {
+                    vals.clear();
+                    vals.extend(cols.filter_map(|c| c.parse::<f64>().ok()));
                     if vals.len() >= 2 {
                         let scf_energy_ha = vals[vals.len() - 1];
                         let coord_values = vals[..vals.len() - 1].to_vec();

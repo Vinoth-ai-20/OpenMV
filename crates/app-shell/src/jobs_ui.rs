@@ -16,7 +16,50 @@ use preferences::AppPreferences;
 use crate::WorkbenchState;
 use crate::help_system::{HelpTopic, with_tip};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComputeTargetKind {
+    #[default]
+    LocalWorkstation,
+    KubernetesCluster,
+    SlurmHpcParallel,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClusterJobConfig {
+    pub k8s_namespace: String,
+    pub container_image: String,
+    pub cpu_cores: u32,
+    pub memory_gi: u32,
+    pub gpu_count: u32,
+    pub parallelism: u32,
+    pub pvc_claim: String,
+    pub slurm_partition: String,
+    pub slurm_nodes: u32,
+    pub slurm_tasks_per_node: u32,
+    pub slurm_walltime: String,
+}
+
+impl Default for ClusterJobConfig {
+    fn default() -> Self {
+        Self {
+            k8s_namespace: "chem-compute".into(),
+            container_image: "ghcr.io/vinoth-ai-20/openqc-rs:latest".into(),
+            cpu_cores: 8,
+            memory_gi: 16,
+            gpu_count: 0,
+            parallelism: 1,
+            pvc_claim: "openmv-scratch-pvc".into(),
+            slurm_partition: "compute".into(),
+            slurm_nodes: 2,
+            slurm_tasks_per_node: 16,
+            slurm_walltime: "04:00:00".into(),
+        }
+    }
+}
+
 pub struct JobsUiState {
+    pub compute_target: ComputeTargetKind,
+    pub cluster_cfg: ClusterJobConfig,
     pub selected_job_id: Option<u64>,
     pub cubegen_kind_idx: usize,
     pub cubegen_mo_index: usize,
@@ -30,6 +73,8 @@ pub struct JobsUiState {
 impl Default for JobsUiState {
     fn default() -> Self {
         Self {
+            compute_target: ComputeTargetKind::LocalWorkstation,
+            cluster_cfg: ClusterJobConfig::default(),
             selected_job_id: None,
             cubegen_kind_idx: 0,
             cubegen_mo_index: 1,
@@ -43,7 +88,45 @@ impl Default for JobsUiState {
 }
 
 pub fn draw_current_jobs_and_prefs(ui: &mut Ui, state: &mut WorkbenchState) {
-    ui.heading("Current Jobs & External Engine Utilities");
+    let tokens = state.theme_tokens.clone();
+    ui.horizontal(|ui| {
+        let (ir, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        crate::icons::paint_icon(ui.painter(), ir, crate::icons::Icon::JobCluster, tokens.text_accent);
+        ui.heading("Job Manager & Cluster Backends");
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        for (target, lbl) in [
+            (ComputeTargetKind::LocalWorkstation, "Local Workstation"),
+            (ComputeTargetKind::KubernetesCluster, "Kubernetes Cluster (Batch Job)"),
+            (ComputeTargetKind::SlurmHpcParallel, "HPC Parallel (Slurm / MPI)"),
+        ] {
+            if crate::zed_widgets::zed_pill(
+                ui,
+                &tokens,
+                state.jobs_ui.compute_target == target,
+                lbl,
+                None,
+            )
+            .clicked()
+            {
+                state.jobs_ui.compute_target = target;
+            }
+        }
+    });
+    ui.separator();
+
+    match state.jobs_ui.compute_target {
+        ComputeTargetKind::KubernetesCluster => {
+            draw_kubernetes_planner(ui, state);
+            ui.separator();
+        }
+        ComputeTargetKind::SlurmHpcParallel => {
+            draw_slurm_planner(ui, state);
+            ui.separator();
+        }
+        ComputeTargetKind::LocalWorkstation => {}
+    }
 
     egui::CollapsingHeader::new("External Engine Preferences & Utilities (OpenQC-RS / formchk / cubegen)")
         .default_open(false)
@@ -352,5 +435,156 @@ fn draw_path_row(ui: &mut Ui, label: &str, target: &mut Option<String>, is_dir: 
                 *target = Some(p.to_string_lossy().into_owned());
             }
         }
+    });
+}
+
+fn draw_kubernetes_planner(ui: &mut Ui, state: &mut WorkbenchState) {
+    ui.strong("Kubernetes Batch Job Spec (Future Cluster Execution Target)");
+    let cfg = &mut state.jobs_ui.cluster_cfg;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Namespace:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.k8s_namespace).desired_width(110.0));
+        ui.label("Image:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.container_image).desired_width(240.0));
+        ui.label("Scratch PVC:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.pvc_claim).desired_width(140.0));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("CPU Cores:");
+        ui.add(egui::DragValue::new(&mut cfg.cpu_cores).range(1..=256));
+        ui.label("RAM (Gi):");
+        ui.add(egui::DragValue::new(&mut cfg.memory_gi).range(1..=1024));
+        ui.label("GPUs:");
+        ui.add(egui::DragValue::new(&mut cfg.gpu_count).range(0..=16));
+        ui.label("Parallelism:");
+        ui.add(egui::DragValue::new(&mut cfg.parallelism).range(1..=128));
+    });
+
+    let stem = state.calc_setup_ui.job_stem.trim();
+    let job_name = if stem.is_empty() { "openmv-qc-job" } else { stem };
+    let gpu_line = if cfg.gpu_count > 0 {
+        format!("\n            nvidia.com/gpu: {}", cfg.gpu_count)
+    } else {
+        String::new()
+    };
+    let yaml = format!(
+        "apiVersion: batch/v1\n\
+         kind: Job\n\
+         metadata:\n\
+         \x20 name: {job_name}\n\
+         \x20 namespace: {}\n\
+         spec:\n\
+         \x20 parallelism: {}\n\
+         \x20 completions: {}\n\
+         \x20 template:\n\
+         \x20   spec:\n\
+         \x20     restartPolicy: Never\n\
+         \x20     containers:\n\
+         \x20     - name: qc-worker\n\
+         \x20       image: {}\n\
+         \x20       args: [\"/work/{job_name}.gjf\"]\n\
+         \x20       resources:\n\
+         \x20         requests:\n\
+         \x20           cpu: \"{}\"\n\
+         \x20           memory: \"{}Gi\"\n\
+         \x20         limits:\n\
+         \x20           cpu: \"{}\"\n\
+         \x20           memory: \"{}Gi\"{gpu_line}\n\
+         \x20       volumeMounts:\n\
+         \x20       - name: scratch\n\
+         \x20         mountPath: /work\n\
+         \x20     volumes:\n\
+         \x20     - name: scratch\n\
+         \x20       persistentVolumeClaim:\n\
+         \x20         claimName: {}\n",
+        cfg.k8s_namespace,
+        cfg.parallelism,
+        cfg.parallelism,
+        cfg.container_image,
+        cfg.cpu_cores,
+        cfg.memory_gi,
+        cfg.cpu_cores,
+        cfg.memory_gi,
+        cfg.pvc_claim
+    );
+    ui.horizontal(|ui| {
+        if ui.button("Export K8s Job YAML...").clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name(format!("{job_name}_k8s_job.yaml"))
+                .save_file()
+        {
+            match std::fs::write(&path, &yaml) {
+                Ok(()) => state.status_message = format!("Exported K8s manifest to {}", path.display()),
+                Err(e) => state.status_message = format!("K8s export error: {e}"),
+            }
+        }
+        if ui.button("Preview in Log/File Window").clicked() {
+            state.file_viewer_text = yaml.clone();
+        }
+    });
+    egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
+        ui.monospace(yaml);
+    });
+}
+
+fn draw_slurm_planner(ui: &mut Ui, state: &mut WorkbenchState) {
+    ui.strong("HPC Parallel Scheduler (Slurm / MPI / OpenMP Script Generator)");
+    let cfg = &mut state.jobs_ui.cluster_cfg;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Partition:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.slurm_partition).desired_width(100.0));
+        ui.label("Nodes:");
+        ui.add(egui::DragValue::new(&mut cfg.slurm_nodes).range(1..=128));
+        ui.label("Tasks/Node:");
+        ui.add(egui::DragValue::new(&mut cfg.slurm_tasks_per_node).range(1..=256));
+        ui.label("Walltime:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.slurm_walltime).desired_width(90.0));
+        ui.label("GPUs/Node:");
+        ui.add(egui::DragValue::new(&mut cfg.gpu_count).range(0..=16));
+    });
+
+    let stem = state.calc_setup_ui.job_stem.trim();
+    let job_name = if stem.is_empty() { "openmv_hpc" } else { stem };
+    let gpu_directive = if cfg.gpu_count > 0 {
+        format!("#SBATCH --gres=gpu:{}\n", cfg.gpu_count)
+    } else {
+        String::new()
+    };
+    let sbatch = format!(
+        "#!/bin/bash\n\
+         #SBATCH --job-name={job_name}\n\
+         #SBATCH --partition={}\n\
+         #SBATCH --nodes={}\n\
+         #SBATCH --ntasks-per-node={}\n\
+         #SBATCH --cpus-per-task={}\n\
+         #SBATCH --mem={}G\n\
+         #SBATCH --time={}\n\
+         {gpu_directive}\n\
+         export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK\n\
+         srun openqc --input {job_name}.gjf --output {job_name}.log\n",
+        cfg.slurm_partition,
+        cfg.slurm_nodes,
+        cfg.slurm_tasks_per_node,
+        cfg.cpu_cores,
+        cfg.memory_gi,
+        cfg.slurm_walltime,
+    );
+    ui.horizontal(|ui| {
+        if ui.button("Export Slurm .sbatch...").clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name(format!("{job_name}.sbatch"))
+                .save_file()
+        {
+            match std::fs::write(&path, &sbatch) {
+                Ok(()) => state.status_message = format!("Exported Slurm script to {}", path.display()),
+                Err(e) => state.status_message = format!("Slurm export error: {e}"),
+            }
+        }
+        if ui.button("Preview in Log/File Window").clicked() {
+            state.file_viewer_text = sbatch.clone();
+        }
+    });
+    egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
+        ui.monospace(sbatch);
     });
 }
