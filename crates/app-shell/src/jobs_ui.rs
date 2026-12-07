@@ -11,9 +11,14 @@ use external_engine_adapter::{
     run_openqc_capabilities, run_openqc_cube,
 };
 use job_manager::JobStatus;
+use job_manager::cluster::{
+    CliCommandSpec, ClusterCliConfig, K8sClusterSpec, SlurmClusterSpec, build_kubernetes_job_yaml,
+    build_slurm_sbatch_script,
+};
 use preferences::AppPreferences;
 
 use crate::WorkbenchState;
+use crate::calc_setup_ui::submit_calc_setup;
 use crate::help_system::{HelpTopic, with_tip};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,10 +38,15 @@ pub struct ClusterJobConfig {
     pub gpu_count: u32,
     pub parallelism: u32,
     pub pvc_claim: String,
+    pub kubectl_path: String,
     pub slurm_partition: String,
     pub slurm_nodes: u32,
     pub slurm_tasks_per_node: u32,
     pub slurm_walltime: String,
+    pub sbatch_path: String,
+    pub squeue_path: String,
+    pub scancel_path: String,
+    pub sacct_path: String,
 }
 
 impl Default for ClusterJobConfig {
@@ -47,12 +57,35 @@ impl Default for ClusterJobConfig {
             cpu_cores: 8,
             memory_gi: 16,
             gpu_count: 0,
-            parallelism: 1,
+            parallelism: 4,
             pvc_claim: "openmv-scratch-pvc".into(),
+            kubectl_path: "kubectl".into(),
             slurm_partition: "compute".into(),
             slurm_nodes: 2,
             slurm_tasks_per_node: 16,
             slurm_walltime: "04:00:00".into(),
+            sbatch_path: "sbatch".into(),
+            squeue_path: "squeue".into(),
+            scancel_path: "scancel".into(),
+            sacct_path: "sacct".into(),
+        }
+    }
+}
+
+impl ClusterJobConfig {
+    #[must_use]
+    pub fn to_cli_config(&self) -> ClusterCliConfig {
+        fn spec_or(raw: &str, default: &str) -> CliCommandSpec {
+            let trimmed = raw.trim();
+            CliCommandSpec::new(if trimmed.is_empty() { default } else { trimmed })
+        }
+        ClusterCliConfig {
+            kubectl: spec_or(&self.kubectl_path, "kubectl"),
+            sbatch: spec_or(&self.sbatch_path, "sbatch"),
+            squeue: spec_or(&self.squeue_path, "squeue"),
+            scancel: spec_or(&self.scancel_path, "scancel"),
+            sacct: spec_or(&self.sacct_path, "sacct"),
+            ..ClusterCliConfig::default()
         }
     }
 }
@@ -116,6 +149,7 @@ pub fn draw_current_jobs_and_prefs(ui: &mut Ui, state: &mut WorkbenchState) {
     });
     ui.separator();
 
+    let frame_count = state.active_group().map(|g| g.frames.len()).unwrap_or(0);
     match state.jobs_ui.compute_target {
         ComputeTargetKind::KubernetesCluster => {
             draw_kubernetes_planner(ui, state);
@@ -125,23 +159,51 @@ pub fn draw_current_jobs_and_prefs(ui: &mut Ui, state: &mut WorkbenchState) {
             draw_slurm_planner(ui, state);
             ui.separator();
         }
-        ComputeTargetKind::LocalWorkstation => {}
+        ComputeTargetKind::LocalWorkstation => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Local Parallel Workers:");
+                ui.add(egui::DragValue::new(&mut state.jobs_ui.cluster_cfg.parallelism).range(1..=64));
+                let batch_enabled = frame_count > 1;
+                let batch_btn = ui.add_enabled(
+                    batch_enabled,
+                    egui::Button::new(format!("Run Parallel Frame Batch ({frame_count} frames)")),
+                );
+                if batch_btn.clicked() {
+                    submit_calc_setup(state, ComputeTargetKind::LocalWorkstation, true);
+                }
+                if !batch_enabled {
+                    ui.label(
+                        RichText::new("Multi-frame ensembles/scans enable parallel worker batching.")
+                            .small()
+                            .color(tokens.text_muted),
+                    );
+                }
+            });
+            ui.separator();
+        }
     }
 
-    egui::CollapsingHeader::new("External Engine Preferences & Utilities (OpenQC-RS / formchk / cubegen)")
+    egui::CollapsingHeader::new("External Engine Preferences & Utilities (OpenQC-RS / Gaussian / ORCA / formchk / cubegen)")
         .default_open(false)
         .show(ui, |ui| {
-            let cfg = &mut state.prefs.external_engines;
-            draw_path_row(ui, "OpenQC-RS (openqc):", &mut cfg.openqc_executable, false);
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Auto-Detect OpenQC").clicked() {
+                if ui.button("Auto-Detect All Engines (Gaussian / ORCA / OpenQC)").clicked() {
+                    state.run_engine_auto_detect();
+                }
+                if ui.small_button("Auto-Detect OpenQC Only").clicked() {
                     if let Some(found) = discover_openqc_executable() {
-                        cfg.openqc_executable = Some(found.to_string_lossy().into_owned());
+                        state.prefs.external_engines.openqc_executable =
+                            Some(found.to_string_lossy().into_owned());
+                        state.openqc_detected = true;
                         state.status_message = format!("Detected openqc at {}", found.display());
                     } else {
                         state.status_message = "openqc executable not found on OPENQC_BIN or PATH".into();
                     }
                 }
+            });
+            let cfg = &mut state.prefs.external_engines;
+            draw_path_row(ui, "OpenQC-RS (openqc):", &mut cfg.openqc_executable, false);
+            ui.horizontal_wrapped(|ui| {
                 let mut backend = cfg
                     .openqc_backend
                     .clone()
@@ -305,16 +367,16 @@ pub fn draw_current_jobs_and_prefs(ui: &mut Ui, state: &mut WorkbenchState) {
         .striped(true)
         .max_scroll_height(150.0)
         .column(Column::auto().at_least(35.0))
-        .column(Column::auto().at_least(100.0))
-        .column(Column::auto().at_least(85.0))
-        .column(Column::auto().at_least(85.0))
-        .column(Column::auto().at_least(70.0))
+        .column(Column::auto().at_least(95.0))
         .column(Column::auto().at_least(110.0))
+        .column(Column::auto().at_least(100.0))
+        .column(Column::auto().at_least(65.0))
+        .column(Column::auto().at_least(105.0))
         .column(Column::remainder())
         .header(18.0, |mut h| {
             h.col(|ui| { ui.strong("ID"); });
             h.col(|ui| { ui.strong("Name"); });
-            h.col(|ui| { ui.strong("Engine"); });
+            h.col(|ui| { ui.strong("Engine / Target"); });
             h.col(|ui| { ui.strong("Status"); });
             h.col(|ui| { ui.strong("Wall (s)"); });
             h.col(|ui| { ui.strong("Last SCF (Ha)"); });
@@ -330,14 +392,25 @@ pub fn draw_current_jobs_and_prefs(ui: &mut Ui, state: &mut WorkbenchState) {
                     }
                 });
                 row.col(|ui| { ui.label(&job.name); });
-                row.col(|ui| { ui.label(&job.engine_id); });
                 row.col(|ui| {
+                    let target_lbl = if let Some(ext_id) = &job.external_job_id {
+                        format!("{} ({}: {ext_id})", job.engine_id, job.backend)
+                    } else {
+                        format!("{} ({})", job.engine_id, job.backend)
+                    };
+                    ui.label(target_lbl);
+                });
+                row.col(|ui| {
+                    let suffix = job
+                        .parallel_progress
+                        .map(|(done, total)| format!(" ({done}/{total})"))
+                        .unwrap_or_default();
                     let (txt, col) = match job.status {
-                        JobStatus::Queued => ("Queued".into(), Color32::GRAY),
-                        JobStatus::Running => ("Running".into(), Color32::LIGHT_BLUE),
-                        JobStatus::Completed => ("Completed".into(), Color32::LIGHT_GREEN),
-                        JobStatus::Failed(c) => (format!("Failed ({c})"), Color32::LIGHT_RED),
-                        JobStatus::Cancelled => ("Cancelled".into(), Color32::YELLOW),
+                        JobStatus::Queued => (format!("Queued{suffix}"), Color32::GRAY),
+                        JobStatus::Running => (format!("Running{suffix}"), Color32::LIGHT_BLUE),
+                        JobStatus::Completed => (format!("Completed{suffix}"), Color32::LIGHT_GREEN),
+                        JobStatus::Failed(c) => (format!("Failed ({c}){suffix}"), Color32::LIGHT_RED),
+                        JobStatus::Cancelled => (format!("Cancelled{suffix}"), Color32::YELLOW),
                     };
                     ui.label(RichText::new(txt).color(col));
                 });
@@ -351,7 +424,9 @@ pub fn draw_current_jobs_and_prefs(ui: &mut Ui, state: &mut WorkbenchState) {
                 });
                 row.col(|ui| {
                     ui.horizontal(|ui| {
-                        if job.status == JobStatus::Running && ui.small_button("Cancel Tree").clicked() {
+                        if matches!(job.status, JobStatus::Running | JobStatus::Queued)
+                            && ui.small_button("Cancel").clicked()
+                        {
                             cancel_id = Some(job.id);
                         }
                         if job.output_path.exists() && ui.small_button("Open Log").clicked() {
@@ -438,16 +513,35 @@ fn draw_path_row(ui: &mut Ui, label: &str, target: &mut Option<String>, is_dir: 
     });
 }
 
+fn active_engine_extensions(engine_idx: usize) -> (&'static str, &'static str, &'static str) {
+    match engine_idx {
+        1 => ("orca", "inp", "out"),
+        2 => ("openqc", "gjf", "log"),
+        _ => ("gaussian", "gjf", "log"),
+    }
+}
+
 fn draw_kubernetes_planner(ui: &mut Ui, state: &mut WorkbenchState) {
-    ui.strong("Kubernetes Batch Job Spec (Future Cluster Execution Target)");
+    ui.strong("Kubernetes Batch Job Execution & Manifest Builder");
+    let frame_count = state.active_group().map(|g| g.frames.len()).unwrap_or(1).max(1);
+    let (engine_id, input_ext, output_ext) = active_engine_extensions(state.calc_setup_ui.engine_idx);
+    let stem = state.calc_setup_ui.job_stem.trim().to_string();
+    let job_name = if stem.is_empty() {
+        "openmv-qc-job".to_string()
+    } else {
+        stem
+    };
+
     let cfg = &mut state.jobs_ui.cluster_cfg;
     ui.horizontal_wrapped(|ui| {
         ui.label("Namespace:");
         ui.add(egui::TextEdit::singleline(&mut cfg.k8s_namespace).desired_width(110.0));
         ui.label("Image:");
-        ui.add(egui::TextEdit::singleline(&mut cfg.container_image).desired_width(240.0));
+        ui.add(egui::TextEdit::singleline(&mut cfg.container_image).desired_width(220.0));
         ui.label("Scratch PVC:");
-        ui.add(egui::TextEdit::singleline(&mut cfg.pvc_claim).desired_width(140.0));
+        ui.add(egui::TextEdit::singleline(&mut cfg.pvc_claim).desired_width(130.0));
+        ui.label("kubectl:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.kubectl_path).desired_width(110.0));
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("CPU Cores:");
@@ -460,54 +554,34 @@ fn draw_kubernetes_planner(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.add(egui::DragValue::new(&mut cfg.parallelism).range(1..=128));
     });
 
-    let stem = state.calc_setup_ui.job_stem.trim();
-    let job_name = if stem.is_empty() { "openmv-qc-job" } else { stem };
-    let gpu_line = if cfg.gpu_count > 0 {
-        format!("\n            nvidia.com/gpu: {}", cfg.gpu_count)
-    } else {
-        String::new()
+    let k8s_spec = K8sClusterSpec {
+        job_stem: job_name.clone(),
+        engine_id: engine_id.into(),
+        input_extension: input_ext.into(),
+        output_extension: output_ext.into(),
+        namespace: cfg.k8s_namespace.clone(),
+        container_image: cfg.container_image.clone(),
+        pvc_claim: cfg.pvc_claim.clone(),
+        cpu_cores: cfg.cpu_cores,
+        memory_gi: cfg.memory_gi,
+        gpu_count: cfg.gpu_count,
+        parallelism: cfg.parallelism,
+        task_count: frame_count,
     };
-    let yaml = format!(
-        "apiVersion: batch/v1\n\
-         kind: Job\n\
-         metadata:\n\
-         \x20 name: {job_name}\n\
-         \x20 namespace: {}\n\
-         spec:\n\
-         \x20 parallelism: {}\n\
-         \x20 completions: {}\n\
-         \x20 template:\n\
-         \x20   spec:\n\
-         \x20     restartPolicy: Never\n\
-         \x20     containers:\n\
-         \x20     - name: qc-worker\n\
-         \x20       image: {}\n\
-         \x20       args: [\"/work/{job_name}.gjf\"]\n\
-         \x20       resources:\n\
-         \x20         requests:\n\
-         \x20           cpu: \"{}\"\n\
-         \x20           memory: \"{}Gi\"\n\
-         \x20         limits:\n\
-         \x20           cpu: \"{}\"\n\
-         \x20           memory: \"{}Gi\"{gpu_line}\n\
-         \x20       volumeMounts:\n\
-         \x20       - name: scratch\n\
-         \x20         mountPath: /work\n\
-         \x20     volumes:\n\
-         \x20     - name: scratch\n\
-         \x20       persistentVolumeClaim:\n\
-         \x20         claimName: {}\n",
-        cfg.k8s_namespace,
-        cfg.parallelism,
-        cfg.parallelism,
-        cfg.container_image,
-        cfg.cpu_cores,
-        cfg.memory_gi,
-        cfg.cpu_cores,
-        cfg.memory_gi,
-        cfg.pvc_claim
-    );
-    ui.horizontal(|ui| {
+    let yaml = build_kubernetes_job_yaml(&k8s_spec);
+
+    let mut submit_mode: Option<bool> = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Submit Live to K8s (kubectl apply)").clicked() {
+            submit_mode = Some(false);
+        }
+        let batch_btn = ui.add_enabled(
+            frame_count > 1,
+            egui::Button::new(format!("Submit K8s Indexed Batch ({frame_count} frames)")),
+        );
+        if batch_btn.clicked() {
+            submit_mode = Some(true);
+        }
         if ui.button("Export K8s Job YAML...").clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name(format!("{job_name}_k8s_job.yaml"))
@@ -522,13 +596,25 @@ fn draw_kubernetes_planner(ui: &mut Ui, state: &mut WorkbenchState) {
             state.file_viewer_text = yaml.clone();
         }
     });
+    if let Some(all_frames) = submit_mode {
+        submit_calc_setup(state, ComputeTargetKind::KubernetesCluster, all_frames);
+    }
     egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
         ui.monospace(yaml);
     });
 }
 
 fn draw_slurm_planner(ui: &mut Ui, state: &mut WorkbenchState) {
-    ui.strong("HPC Parallel Scheduler (Slurm / MPI / OpenMP Script Generator)");
+    ui.strong("HPC Parallel Scheduler (Slurm / MPI / OpenMP Live Submission)");
+    let frame_count = state.active_group().map(|g| g.frames.len()).unwrap_or(1).max(1);
+    let (engine_id, input_ext, output_ext) = active_engine_extensions(state.calc_setup_ui.engine_idx);
+    let stem = state.calc_setup_ui.job_stem.trim().to_string();
+    let job_name = if stem.is_empty() {
+        "openmv_hpc".to_string()
+    } else {
+        stem
+    };
+
     let cfg = &mut state.jobs_ui.cluster_cfg;
     ui.horizontal_wrapped(|ui| {
         ui.label("Partition:");
@@ -538,38 +624,50 @@ fn draw_slurm_planner(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.label("Tasks/Node:");
         ui.add(egui::DragValue::new(&mut cfg.slurm_tasks_per_node).range(1..=256));
         ui.label("Walltime:");
-        ui.add(egui::TextEdit::singleline(&mut cfg.slurm_walltime).desired_width(90.0));
+        ui.add(egui::TextEdit::singleline(&mut cfg.slurm_walltime).desired_width(85.0));
         ui.label("GPUs/Node:");
         ui.add(egui::DragValue::new(&mut cfg.gpu_count).range(0..=16));
+        ui.label("Array Conc.:");
+        ui.add(egui::DragValue::new(&mut cfg.parallelism).range(1..=128));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("sbatch:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.sbatch_path).desired_width(110.0));
+        ui.label("squeue:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.squeue_path).desired_width(110.0));
+        ui.label("scancel:");
+        ui.add(egui::TextEdit::singleline(&mut cfg.scancel_path).desired_width(110.0));
     });
 
-    let stem = state.calc_setup_ui.job_stem.trim();
-    let job_name = if stem.is_empty() { "openmv_hpc" } else { stem };
-    let gpu_directive = if cfg.gpu_count > 0 {
-        format!("#SBATCH --gres=gpu:{}\n", cfg.gpu_count)
-    } else {
-        String::new()
+    let slurm_spec = SlurmClusterSpec {
+        job_stem: job_name.clone(),
+        engine_id: engine_id.into(),
+        input_extension: input_ext.into(),
+        output_extension: output_ext.into(),
+        partition: cfg.slurm_partition.clone(),
+        nodes: cfg.slurm_nodes,
+        tasks_per_node: cfg.slurm_tasks_per_node,
+        cpus_per_task: cfg.cpu_cores,
+        memory_gi: cfg.memory_gi,
+        walltime: cfg.slurm_walltime.clone(),
+        gpu_count: cfg.gpu_count,
+        parallelism: cfg.parallelism,
+        task_count: frame_count,
     };
-    let sbatch = format!(
-        "#!/bin/bash\n\
-         #SBATCH --job-name={job_name}\n\
-         #SBATCH --partition={}\n\
-         #SBATCH --nodes={}\n\
-         #SBATCH --ntasks-per-node={}\n\
-         #SBATCH --cpus-per-task={}\n\
-         #SBATCH --mem={}G\n\
-         #SBATCH --time={}\n\
-         {gpu_directive}\n\
-         export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK\n\
-         srun openqc --input {job_name}.gjf --output {job_name}.log\n",
-        cfg.slurm_partition,
-        cfg.slurm_nodes,
-        cfg.slurm_tasks_per_node,
-        cfg.cpu_cores,
-        cfg.memory_gi,
-        cfg.slurm_walltime,
-    );
-    ui.horizontal(|ui| {
+    let sbatch = build_slurm_sbatch_script(&slurm_spec);
+
+    let mut submit_mode: Option<bool> = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Submit Live to Slurm (sbatch)").clicked() {
+            submit_mode = Some(false);
+        }
+        let batch_btn = ui.add_enabled(
+            frame_count > 1,
+            egui::Button::new(format!("Submit Slurm Array Batch ({frame_count} frames)")),
+        );
+        if batch_btn.clicked() {
+            submit_mode = Some(true);
+        }
         if ui.button("Export Slurm .sbatch...").clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name(format!("{job_name}.sbatch"))
@@ -584,6 +682,9 @@ fn draw_slurm_planner(ui: &mut Ui, state: &mut WorkbenchState) {
             state.file_viewer_text = sbatch.clone();
         }
     });
+    if let Some(all_frames) = submit_mode {
+        submit_calc_setup(state, ComputeTargetKind::SlurmHpcParallel, all_frames);
+    }
     egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
         ui.monospace(sbatch);
     });

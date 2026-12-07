@@ -29,7 +29,10 @@ use command_palette::{CommandPaletteState, PaletteAction, PaletteMode, draw_comm
 use editors::{EditorUiState, draw_structure_editors};
 use egui::{Color32, Frame, Margin, RichText, Sense, Stroke, Ui};
 use egui_dock::{DockArea, DockState, TabViewer};
-use external_engine_adapter::{ComputationalEngine, OpenQcEngine, run_formchk};
+use external_engine_adapter::{
+    ComputationalEngine, EngineDiscoveryReport, EngineStatus, GaussianEngine, OpenQcEngine,
+    OrcaEngine, auto_detect_engines, run_formchk,
+};
 use gaussian_io::{Link0Directives, load_gjf_file, write_gjf};
 use gaussian_output_parser::{FchkData, GaussianLogData, parse_fchk_file, parse_log_file};
 use glam::{Quat, Vec3};
@@ -214,15 +217,30 @@ impl Default for WorkbenchState {
         project.groups.push(MoleculeGroup::new(1, "Starter", starter));
 
         let cfg_path = AppPreferences::default_config_path();
-        let prefs = AppPreferences::load_from_file(&cfg_path).unwrap_or_default();
+        let mut prefs = AppPreferences::load_from_file(&cfg_path).unwrap_or_default();
+        auto_detect_engines(&mut prefs.external_engines);
         let theme_tokens = ZedTokens::resolve(
             prefs.workspace_layout.theme_mode,
             prefs.workspace_layout.custom_theme_path.as_deref(),
         );
         let openqc_detected = matches!(
             OpenQcEngine.probe_installation(&prefs.external_engines),
-            external_engine_adapter::EngineStatus::Available { .. }
+            EngineStatus::Available { .. }
         );
+        let mut calc_setup_ui = CalcSetupUiState::default();
+        if matches!(
+            GaussianEngine.probe_installation(&prefs.external_engines),
+            EngineStatus::Available { .. }
+        ) {
+            calc_setup_ui.engine_idx = 0;
+        } else if matches!(
+            OrcaEngine.probe_installation(&prefs.external_engines),
+            EngineStatus::Available { .. }
+        ) {
+            calc_setup_ui.engine_idx = 1;
+        } else if openqc_detected {
+            calc_setup_ui.engine_idx = 2;
+        }
 
         let mut vp1 = ViewportState::new(1);
         vp1.options.background_rgb = if prefs.workspace_layout.sync_viewport_bg_with_theme {
@@ -271,7 +289,7 @@ impl Default for WorkbenchState {
             surface_ui: SurfaceUiState::default(),
             mo_ui: MoEditorUiState::default(),
             spectra_ui: SpectraUiState::default(),
-            calc_setup_ui: CalcSetupUiState::default(),
+            calc_setup_ui,
             jobs_ui: JobsUiState::default(),
             job_manager: JobManager::new(),
             prefs_ui: PrefsUiState::default(),
@@ -325,6 +343,39 @@ impl Default for WorkbenchState {
 }
 
 impl WorkbenchState {
+    /// Runs automatic discovery for Gaussian, ORCA, OpenQC-RS, `formchk`, and `cubegen`,
+    /// updating unconfigured/missing slots and reporting detected tools cleanly.
+    pub fn run_engine_auto_detect(&mut self) -> EngineDiscoveryReport {
+        let report = auto_detect_engines(&mut self.prefs.external_engines);
+        self.openqc_detected = matches!(
+            OpenQcEngine.probe_installation(&self.prefs.external_engines),
+            EngineStatus::Available { .. }
+        );
+        let mut found = Vec::new();
+        if report.gaussian.is_some() {
+            found.push("Gaussian");
+        }
+        if report.orca.is_some() {
+            found.push("ORCA");
+        }
+        if report.openqc.is_some() {
+            found.push("OpenQC-RS");
+        }
+        if report.formchk.is_some() {
+            found.push("formchk");
+        }
+        if report.cubegen.is_some() {
+            found.push("cubegen");
+        }
+        if found.is_empty() {
+            self.status_message =
+                "Auto-Detect found no Gaussian, ORCA, or OpenQC-RS binaries on PATH/standard dirs (configure in Prefs -> External Engines)".into();
+        } else {
+            self.status_message = format!("Detected engines: {}", found.join(", "));
+        }
+        report
+    }
+
     pub fn active_group(&self) -> Option<&MoleculeGroup> {
         self.project.groups.get(self.project.active_group_index)
     }
@@ -1115,7 +1166,9 @@ impl WorkbenchFrameCtx<'_> {
             if wants_kb || self.state.palette_ui.open {
                 return;
             }
-            if ctrl && i.modifiers.alt && i.key_pressed(egui::Key::B) {
+            if i.key_pressed(egui::Key::F5) {
+                calc_setup_ui::quick_launch_active_setup(self.state);
+            } else if ctrl && i.modifiers.alt && i.key_pressed(egui::Key::B) {
                 self.state.win_inspector_open = !self.state.win_inspector_open;
             } else if ctrl && i.key_pressed(egui::Key::B) {
                 self.state.win_builder_open = !self.state.win_builder_open;
@@ -1353,6 +1406,12 @@ impl WorkbenchFrameCtx<'_> {
                     {
                         self.state.win_preferences_open = !p_open;
                     }
+                    if zed_icon_pill(ui, &tokens, true, Icon::RunCalc, "Run")
+                        .on_hover_text("Run Calculation Now (F5)")
+                        .clicked()
+                    {
+                        calc_setup_ui::quick_launch_active_setup(self.state);
+                    }
                     ui.separator();
 
                     let g_idx = self.state.project.active_group_index + 1;
@@ -1493,6 +1552,12 @@ impl WorkbenchFrameCtx<'_> {
             .frame(rail_frame)
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
+                    if zed_icon_pill(ui, &tokens, true, Icon::RunCalc, "")
+                        .on_hover_text("Run Calculation Now (F5)")
+                        .clicked()
+                    {
+                        calc_setup_ui::quick_launch_active_setup(self.state);
+                    }
                     let c_act = self.state.win_calc_setup_open;
                     if zed_icon_pill(ui, &tokens, c_act, Icon::CalcSetup, "")
                         .on_hover_text("Calculation Setup Window (Ctrl+G)")

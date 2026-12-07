@@ -218,13 +218,19 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
                 cols[1].label("Clean performs fast geometric UFF-style relaxation (non-quantum).");
             }
             PrefsCategory::ExternalEngines => {
-                cols[1].strong("External Executables & Directories");
+                cols[1].horizontal(|ui| {
+                    ui.strong("External Executables & Directories");
+                    if ui.button("Auto-Detect All (Gaussian / ORCA / OpenQC)").clicked() {
+                        state.run_engine_auto_detect();
+                    }
+                });
                 let cfg = &mut state.prefs.external_engines;
                 for (lbl, field, is_dir) in [
+                    ("OpenQC-RS (openqc):", &mut cfg.openqc_executable, false),
                     ("Gaussian (g16/g09):", &mut cfg.gaussian_executable, false),
                     ("formchk:", &mut cfg.formchk_executable, false),
                     ("cubegen:", &mut cfg.cubegen_executable, false),
-                    ("ORCA:", &mut cfg.orca_executable, false),
+                    ("ORCA (orca):", &mut cfg.orca_executable, false),
                     ("GAUSS_EXEDIR:", &mut cfg.gauss_exedir, true),
                     ("GAUSS_SCRDIR:", &mut cfg.scratch_dir, true),
                 ] {

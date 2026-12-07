@@ -14,7 +14,7 @@ use molecule_builder::{
 use preferences::DisplayStyle;
 use structure_io::{load_structure_file, write_xyz};
 
-use crate::calc_setup_ui::quick_launch_active_setup;
+use crate::calc_setup_ui::{quick_launch_active_setup, submit_calc_setup};
 use crate::command_palette::PaletteMode;
 use crate::editors::EditorSubTab;
 use crate::help_system::{HelpTopic, with_tip};
@@ -492,17 +492,35 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
 
             // 6. CALCULATE
             ui.menu_button("Calculate", |ui| {
-                let r_cs = icon_button(ui, Icon::CalcSetup, "Gaussian / ORCA Calculation Setup...\tCtrl+G", tint);
+                let r_ql = icon_button(ui, Icon::RunCalc, "Run Calculation Now\tF5", tokens.status_success);
+                with_tip(&r_ql, ui, HelpTopic::QuickLaunch, &mut app.state.help_ui);
+                if r_ql.clicked() {
+                    ui.close();
+                    quick_launch_active_setup(app.state);
+                }
+                let frame_count = app.state.active_group().map(|g| g.frames.len()).unwrap_or(1);
+                if frame_count > 1
+                    && icon_button(
+                        ui,
+                        Icon::RunCalc,
+                        &format!("Run Parallel Frame Batch ({frame_count} frames)"),
+                        tint,
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    let target = app.state.jobs_ui.compute_target;
+                    submit_calc_setup(app.state, target, true);
+                }
+                let r_cs = icon_button(ui, Icon::CalcSetup, "Calculation Setup (Gaussian / ORCA / OpenQC)...\tCtrl+G", tint);
                 with_tip(&r_cs, ui, HelpTopic::GaussianSetup, &mut app.state.help_ui);
                 if r_cs.clicked() {
                     ui.close();
                     app.focus_or_open_tab(DockTab::CalcSetup);
                 }
-                let r_ql = icon_button(ui, Icon::BuildAtom, "Quick Launch Active Setup", tint);
-                with_tip(&r_ql, ui, HelpTopic::QuickLaunch, &mut app.state.help_ui);
-                if r_ql.clicked() {
+                if icon_button(ui, Icon::QuickGo, "Auto-Detect Gaussian / ORCA / OpenQC", tint).clicked() {
                     ui.close();
-                    quick_launch_active_setup(app.state);
+                    app.state.run_engine_auto_detect();
                 }
                 ui.menu_button("Calculation Schemes", |ui| {
                     let schemes = app.state.prefs.schemes.clone();
@@ -781,6 +799,12 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 let r_go = zed_icon_pill(ui, &tokens, false, Icon::QuickGo, "Go  Ctrl+P");
                 if r_go.clicked() {
                     app.state.palette_ui.open_mode(PaletteMode::QuickSwitch);
+                }
+
+                let r_run = zed_icon_pill(ui, &tokens, true, Icon::RunCalc, "Run Calc  F5");
+                with_tip(&r_run, ui, HelpTopic::QuickLaunch, &mut app.state.help_ui);
+                if r_run.clicked() {
+                    quick_launch_active_setup(app.state);
                 }
             });
         });

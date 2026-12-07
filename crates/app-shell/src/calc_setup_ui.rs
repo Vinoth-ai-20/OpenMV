@@ -8,6 +8,7 @@ use egui::{Color32, RichText, Ui};
 use external_engine_adapter::{
     ComputationalEngine, EngineStatus, GaussianEngine, OpenQcEngine, OrcaEngine,
 };
+use crate::icons::{Icon, paint_icon};
 use gaussian_io::{
     DispersionModel, EspChargeMethod, ExcitedStateKind, GaussianJobSpec, GuessMode, IrcDirection,
     JobTypeSpec, MethodFamily, NboMode, OptTarget, PopLevel, SolvationModel, SpinTreatment,
@@ -16,6 +17,10 @@ use preferences::CalculationScheme;
 
 use crate::WorkbenchState;
 use crate::help_system::{HelpTopic, with_tip};
+use crate::jobs_ui::ComputeTargetKind;
+use job_manager::BatchTaskInput;
+use job_manager::cluster::{K8sClusterSpec, SlurmClusterSpec};
+use molecule_model::MoleculeGroup;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupSubTab {
@@ -58,6 +63,15 @@ impl Default for CalcSetupUiState {
 }
 
 pub fn quick_launch_active_setup(state: &mut WorkbenchState) {
+    let target = state.jobs_ui.compute_target;
+    submit_calc_setup(state, target, false);
+}
+
+pub fn submit_calc_setup(
+    state: &mut WorkbenchState,
+    target: ComputeTargetKind,
+    all_frames: bool,
+) {
     let Some(group) = state.active_group().cloned() else {
         state.status_message = "No active molecule to submit".into();
         return;
@@ -70,6 +84,183 @@ pub fn quick_launch_active_setup(state: &mut WorkbenchState) {
     let work_dir = PathBuf::from(state.calc_setup_ui.work_dir.trim());
     let engines: [&dyn ComputationalEngine; 3] = [&GaussianEngine, &OrcaEngine, &OpenQcEngine];
     let engine = engines[state.calc_setup_ui.engine_idx.min(2)];
+    let multi_frame = all_frames && group.frames.len() > 1;
+
+    if target == ComputeTargetKind::LocalWorkstation
+        && !matches!(
+            engine.probe_installation(&state.prefs.external_engines),
+            EngineStatus::Available { .. }
+        )
+    {
+        state.run_engine_auto_detect();
+    }
+
+    match target {
+        ComputeTargetKind::KubernetesCluster | ComputeTargetKind::SlurmHpcParallel => {
+            let mut task_files: Vec<(String, String)> = Vec::new();
+            let mut output_ext = "log".to_string();
+            let mut input_ext = if engine.id() == "orca" { "inp" } else { "gjf" }.to_string();
+
+            if multi_frame {
+                for (idx, frame) in group.frames.iter().enumerate() {
+                    let task_stem = format!("{stem}_task_{idx}");
+                    let frame_group = MoleculeGroup::new(group.id, format!("{}_{idx}", group.name), frame.clone());
+                    let generated = match engine.generate_input(&state.calc_setup_ui.spec, &frame_group, &task_stem) {
+                        Ok(g) => g,
+                        Err(e) => {
+                            state.status_message = format!("Input generation error (frame {idx}): {e}");
+                            return;
+                        }
+                    };
+                    output_ext = generated.output_extension;
+                    if let Some(ext) = std::path::Path::new(&generated.filename)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                    {
+                        input_ext = ext.to_string();
+                    }
+                    task_files.push((generated.filename, generated.contents));
+                }
+            } else {
+                let generated = match engine.generate_input(&state.calc_setup_ui.spec, &group, &stem) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        state.status_message = format!("Input generation error: {e}");
+                        return;
+                    }
+                };
+                output_ext = generated.output_extension;
+                if let Some(ext) = std::path::Path::new(&generated.filename)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                {
+                    input_ext = ext.to_string();
+                }
+                task_files.push((generated.filename, generated.contents));
+            }
+
+            let cli = state.jobs_ui.cluster_cfg.to_cli_config();
+            let cfg = &state.jobs_ui.cluster_cfg;
+            if target == ComputeTargetKind::KubernetesCluster {
+                let spec = K8sClusterSpec {
+                    job_stem: stem.clone(),
+                    engine_id: engine.id().into(),
+                    input_extension: input_ext,
+                    output_extension: output_ext,
+                    namespace: cfg.k8s_namespace.clone(),
+                    container_image: cfg.container_image.clone(),
+                    pvc_claim: cfg.pvc_claim.clone(),
+                    cpu_cores: cfg.cpu_cores,
+                    memory_gi: cfg.memory_gi,
+                    gpu_count: cfg.gpu_count,
+                    parallelism: cfg.parallelism,
+                    task_count: task_files.len(),
+                };
+                match state.job_manager.submit_kubernetes_job(&spec, work_dir, &task_files, cli) {
+                    Ok(id) => {
+                        state.jobs_ui.selected_job_id = Some(id);
+                        state.win_job_manager_open = true;
+                        state.status_message = format!(
+                            "Submitted live Kubernetes Job #{id} ({} task(s)) in ns '{}'",
+                            task_files.len(),
+                            spec.namespace
+                        );
+                    }
+                    Err(e) => {
+                        state.status_message = format!("Kubernetes submit error: {e}");
+                    }
+                }
+            } else {
+                let spec = SlurmClusterSpec {
+                    job_stem: stem.clone(),
+                    engine_id: engine.id().into(),
+                    input_extension: input_ext,
+                    output_extension: output_ext,
+                    partition: cfg.slurm_partition.clone(),
+                    nodes: cfg.slurm_nodes,
+                    tasks_per_node: cfg.slurm_tasks_per_node,
+                    cpus_per_task: cfg.cpu_cores,
+                    memory_gi: cfg.memory_gi,
+                    walltime: cfg.slurm_walltime.clone(),
+                    gpu_count: cfg.gpu_count,
+                    parallelism: cfg.parallelism,
+                    task_count: task_files.len(),
+                };
+                match state.job_manager.submit_slurm_job(&spec, work_dir, &task_files, cli) {
+                    Ok(id) => {
+                        state.jobs_ui.selected_job_id = Some(id);
+                        state.win_job_manager_open = true;
+                        state.status_message = format!(
+                            "Submitted Slurm HPC Job #{id} ({} task(s)) on partition '{}'",
+                            task_files.len(),
+                            spec.partition
+                        );
+                    }
+                    Err(e) => {
+                        state.status_message = format!("Slurm submit error: {e}");
+                    }
+                }
+            }
+            return;
+        }
+        ComputeTargetKind::LocalWorkstation => {}
+    }
+
+    if multi_frame {
+        let mut batch_tasks = Vec::with_capacity(group.frames.len());
+        for (idx, frame) in group.frames.iter().enumerate() {
+            let task_stem = format!("{stem}_task_{idx}");
+            let frame_group = MoleculeGroup::new(group.id, format!("{}_{idx}", group.name), frame.clone());
+            let generated = match engine.generate_input(&state.calc_setup_ui.spec, &frame_group, &task_stem) {
+                Ok(g) => g,
+                Err(e) => {
+                    state.status_message = format!("Input generation error (frame {idx}): {e}");
+                    return;
+                }
+            };
+            let input_path = work_dir.join(&generated.filename);
+            let output_path = work_dir.join(format!("{task_stem}.{}", generated.output_extension));
+            let cmd = match engine.prepare_command(
+                &state.prefs.external_engines,
+                &work_dir,
+                &input_path,
+                &output_path,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    state.status_message = format!("{e}");
+                    return;
+                }
+            };
+            batch_tasks.push(BatchTaskInput {
+                name: task_stem,
+                input_path,
+                input_contents: generated.contents,
+                cmd,
+            });
+        }
+        let workers = state.jobs_ui.cluster_cfg.parallelism.max(1) as usize;
+        match state.job_manager.submit_local_parallel_batch(
+            &stem,
+            engine.id(),
+            work_dir,
+            batch_tasks,
+            workers,
+        ) {
+            Ok(id) => {
+                state.jobs_ui.selected_job_id = Some(id);
+                state.win_job_manager_open = true;
+                state.status_message = format!(
+                    "Submitted local parallel batch #{id} ({} frames, {workers} workers)",
+                    group.frames.len()
+                );
+            }
+            Err(e) => {
+                state.status_message = format!("Parallel batch error: {e}");
+            }
+        }
+        return;
+    }
 
     let generated = match engine.generate_input(&state.calc_setup_ui.spec, &group, &stem) {
         Ok(g) => g,
@@ -102,6 +293,8 @@ pub fn quick_launch_active_setup(state: &mut WorkbenchState) {
                     backend,
                 ) {
                     Ok(id) => {
+                        state.jobs_ui.selected_job_id = Some(id);
+                        state.win_job_manager_open = true;
                         state.status_message = format!(
                             "Submitted live OpenQC-RS RPC job #{id} (backend={backend})"
                         );
@@ -135,6 +328,8 @@ pub fn quick_launch_active_setup(state: &mut WorkbenchState) {
             cmd,
         ) {
             Ok(id) => {
+                state.jobs_ui.selected_job_id = Some(id);
+                state.win_job_manager_open = true;
                 state.status_message = format!("Submitted job #{id} via {}", engine.display_name());
             }
             Err(e) => {
@@ -161,15 +356,21 @@ pub fn draw_calc_setup(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.selectable_value(&mut state.calc_setup_ui.engine_idx, 1, "ORCA (.inp)");
         ui.selectable_value(&mut state.calc_setup_ui.engine_idx, 2, "OpenQC-RS (.gjf)");
         match &probe {
-            EngineStatus::Available { .. } => {
-                ui.label(RichText::new("[Executable Ready]").color(Color32::LIGHT_GREEN));
+            EngineStatus::Available { executable } => {
+                ui.label(
+                    RichText::new(format!("[Ready: {}]", executable.display()))
+                        .color(Color32::LIGHT_GREEN),
+                );
             }
             EngineStatus::NotConfigured => {
-                ui.label(RichText::new("[Not Configured - Save/Preview Only]").color(Color32::YELLOW));
+                ui.label(RichText::new("[Not Detected - Configure or Auto-Detect]").color(Color32::YELLOW));
             }
             EngineStatus::MissingExecutable(p) => {
                 ui.label(RichText::new(format!("[Missing: {}]", p.display())).color(Color32::LIGHT_RED));
             }
+        }
+        if ui.small_button("Auto-Detect Engines").clicked() {
+            state.run_engine_auto_detect();
         }
     });
 
@@ -177,7 +378,12 @@ pub fn draw_calc_setup(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.label("Job Stem:");
         ui.add(egui::TextEdit::singleline(&mut state.calc_setup_ui.job_stem).desired_width(110.0));
         ui.label("Work Dir:");
-        ui.add(egui::TextEdit::singleline(&mut state.calc_setup_ui.work_dir).desired_width(210.0));
+        ui.add(egui::TextEdit::singleline(&mut state.calc_setup_ui.work_dir).desired_width(195.0));
+        if ui.small_button("Browse...").clicked()
+            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+        {
+            state.calc_setup_ui.work_dir = dir.to_string_lossy().into_owned();
+        }
         if ui.button("Save Input...").clicked()
             && let Some(group) = state.active_group()
                 && let Ok(generated) = engine.generate_input(
@@ -191,10 +397,39 @@ pub fn draw_calc_setup(ui: &mut Ui, state: &mut WorkbenchState) {
                         && std::fs::write(&path, generated.contents).is_ok() {
                             state.status_message = format!("Saved {}", path.display());
                         }
-        let r_ql = ui.button("Quick Launch");
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        let target_short = match state.jobs_ui.compute_target {
+            ComputeTargetKind::LocalWorkstation => "Local",
+            ComputeTargetKind::KubernetesCluster => "K8s",
+            ComputeTargetKind::SlurmHpcParallel => "Slurm",
+        };
+        let run_label = format!("  Run Calculation ({} · {target_short})  [F5]", engine.display_name());
+        let r_ql = ui.horizontal(|ui| {
+            let (ir, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            paint_icon(ui.painter(), ir, Icon::RunCalc, Color32::from_rgb(95, 215, 130));
+            ui.add(
+                egui::Button::new(RichText::new(run_label).strong().color(Color32::WHITE))
+                    .fill(Color32::from_rgb(35, 118, 66)),
+            )
+        }).inner;
         with_tip(&r_ql, ui, HelpTopic::QuickLaunch, &mut state.help_ui);
         if r_ql.clicked() {
             quick_launch_active_setup(state);
+        }
+
+        let frame_count = state.active_group().map(|g| g.frames.len()).unwrap_or(1);
+        if frame_count > 1
+            && ui
+                .button(format!("Run Parallel Batch ({frame_count} frames)"))
+                .clicked()
+        {
+            let target = state.jobs_ui.compute_target;
+            submit_calc_setup(state, target, true);
+        }
+        if ui.button("Open Job Manager...").clicked() {
+            state.win_job_manager_open = true;
         }
     });
 

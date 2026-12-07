@@ -467,15 +467,19 @@ pub fn handle_viewport_interaction(
         });
 
         ui.menu_button("Calculate", |ui| {
-            if icon_button(ui, Icon::CalcSetup, "Gaussian / ORCA Setup...", tint).clicked() {
-                ui.close();
-                *requested_tab = Some(DockTab::CalcSetup);
-            }
-            if icon_button(ui, Icon::BuildAtom, "Quick Launch Active Setup", tint).clicked() {
+            if icon_button(ui, Icon::RunCalc, "Run Calculation Now\tF5", tint).clicked() {
                 ui.close();
                 quick_launch_active_setup(state);
             }
-            if icon_button(ui, Icon::JobCluster, "Job Manager & Clusters...", tint).clicked() {
+            if icon_button(ui, Icon::CalcSetup, "Gaussian / ORCA / OpenQC Setup...\tCtrl+G", tint).clicked() {
+                ui.close();
+                *requested_tab = Some(DockTab::CalcSetup);
+            }
+            if icon_button(ui, Icon::QuickGo, "Auto-Detect Installed Engines", tint).clicked() {
+                ui.close();
+                state.run_engine_auto_detect();
+            }
+            if icon_button(ui, Icon::JobCluster, "Job Manager & Clusters...\tCtrl+J", tint).clicked() {
                 ui.close();
                 *requested_tab = Some(DockTab::CurrentJobs);
             }

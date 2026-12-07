@@ -1,15 +1,19 @@
 #![forbid(unsafe_code)]
 //! Subprocess lifecycle supervisor (`JobManager`) for external computational engines,
-//! featuring live `.log` tailing, JSON-RPC 2.0 live SCF/Opt event streaming (`OpenQC-RS`),
-//! SCF energy extraction, and cross-platform process-tree cancellation.
+//! Kubernetes (`kubectl`) batch jobs, Slurm (`sbatch`/`squeue`/`scancel`) HPC arrays,
+//! and multi-worker local parallel batches — featuring live `.log` tailing, JSON-RPC 2.0
+//! live SCF/Opt event streaming (`OpenQC-RS`), and cross-platform cancellation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use external_engine_adapter::PreparedCommand;
 use serde::{Deserialize, Serialize};
@@ -17,12 +21,23 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tracing::info;
 
+pub mod cluster;
+
+use cluster::{
+    ClusterCliConfig, ClusterPollUpdate, K8sClusterSpec, SlurmClusterSpec,
+    build_kubernetes_job_yaml, build_slurm_sbatch_script, kubectl_apply_job, kubectl_delete_job,
+    sanitize_k8s_name, sbatch_submit_script, slurm_cancel_job, spawn_k8s_poller,
+    spawn_slurm_poller,
+};
+
 #[derive(Debug, Error)]
 pub enum JobError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("job {0} not found")]
     NotFound(u64),
+    #[error("cluster command failed ({command}): {details}")]
+    ClusterCommand { command: String, details: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,11 +49,23 @@ pub enum JobStatus {
     Cancelled,
 }
 
+/// One task unit for local parallel execution (e.g. a single conformer frame or scan step).
+#[derive(Debug, Clone)]
+pub struct BatchTaskInput {
+    pub name: String,
+    pub input_path: PathBuf,
+    pub input_contents: String,
+    pub cmd: PreparedCommand,
+}
+
 #[derive(Debug, Clone)]
 pub struct JobRecord {
     pub id: u64,
     pub name: String,
     pub engine_id: String,
+    pub backend: String,
+    pub external_job_id: Option<String>,
+    pub parallel_progress: Option<(usize, usize)>,
     pub work_dir: PathBuf,
     pub input_path: PathBuf,
     pub output_path: PathBuf,
@@ -85,6 +112,23 @@ enum ActiveKind {
         rx: Receiver<RpcStreamEvent>,
         finalized_by_rpc: Option<JobStatus>,
     },
+    Kubernetes {
+        k8s_job_name: String,
+        namespace: String,
+        cli: ClusterCliConfig,
+        stop_flag: Arc<AtomicBool>,
+        rx: Receiver<ClusterPollUpdate>,
+    },
+    Slurm {
+        slurm_job_id: String,
+        cli: ClusterCliConfig,
+        stop_flag: Arc<AtomicBool>,
+        rx: Receiver<ClusterPollUpdate>,
+    },
+    LocalParallel {
+        stop_flag: Arc<AtomicBool>,
+        rx: Receiver<ClusterPollUpdate>,
+    },
 }
 
 #[derive(Default)]
@@ -125,20 +169,7 @@ impl JobManager {
         }
         fs::write(&input_path, input_contents)?;
 
-        let out_file = File::create(&cmd.stdout_log_path)?;
-        let err_file = out_file.try_clone()?;
-
-        let mut proc_cmd = Command::new(&cmd.executable);
-        proc_cmd
-            .args(&cmd.args)
-            .current_dir(&cmd.work_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(out_file))
-            .stderr(Stdio::from(err_file));
-        for (k, v) in &cmd.env {
-            proc_cmd.env(k, v);
-        }
-
+        let mut proc_cmd = build_process_command(&cmd)?;
         let child = proc_cmd.spawn()?;
         let pid = child.id();
         let id = self.next_id;
@@ -152,6 +183,9 @@ impl JobManager {
             id,
             name,
             engine_id,
+            backend: "local".into(),
+            external_job_id: None,
+            parallel_progress: None,
             work_dir: cmd.work_dir,
             input_path,
             output_path: cmd.stdout_log_path,
@@ -249,6 +283,9 @@ impl JobManager {
             id,
             name,
             engine_id: "openqc".into(),
+            backend: "local-rpc".into(),
+            external_job_id: Some(rpc_job_id.clone()),
+            parallel_progress: None,
             work_dir,
             input_path,
             output_path: output_log,
@@ -270,6 +307,354 @@ impl JobManager {
                 rx,
                 finalized_by_rpc: None,
             },
+        );
+        Ok(id)
+    }
+
+    /// Writes input file(s) and a Kubernetes Job YAML manifest (Indexed when `tasks.len() > 1`),
+    /// invokes `kubectl apply`, and tracks live Pod/Job completion & logs asynchronously.
+    pub fn submit_kubernetes_job(
+        &mut self,
+        spec: &K8sClusterSpec,
+        work_dir: PathBuf,
+        tasks: &[(String, String)],
+        cli: ClusterCliConfig,
+    ) -> Result<u64, JobError> {
+        fs::create_dir_all(&work_dir)?;
+        for (rel_name, contents) in tasks {
+            let p = work_dir.join(rel_name);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, contents)?;
+        }
+
+        let mut resolved_spec = spec.clone();
+        resolved_spec.task_count = tasks.len().max(1);
+        let yaml = build_kubernetes_job_yaml(&resolved_spec);
+        let manifest_path = work_dir.join(format!("{}_k8s_job.yaml", resolved_spec.job_stem));
+        fs::write(&manifest_path, &yaml)?;
+
+        let fallback_name = sanitize_k8s_name(&resolved_spec.job_stem);
+        let k8s_job_name = kubectl_apply_job(
+            &cli,
+            &manifest_path,
+            &resolved_spec.namespace,
+            &fallback_name,
+        )?;
+
+        let id = self.next_id;
+        self.next_id += 1;
+        let primary_input = tasks
+            .first()
+            .map(|(n, _)| work_dir.join(n))
+            .unwrap_or_else(|| {
+                work_dir.join(format!("{}.{}", resolved_spec.job_stem, resolved_spec.input_extension))
+            });
+        let primary_output = if resolved_spec.task_count > 1 {
+            work_dir.join(format!(
+                "{}_task_0.{}",
+                resolved_spec.job_stem, resolved_spec.output_extension
+            ))
+        } else {
+            work_dir.join(format!(
+                "{}.{}",
+                resolved_spec.job_stem, resolved_spec.output_extension
+            ))
+        };
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        spawn_k8s_poller(
+            cli.clone(),
+            k8s_job_name.clone(),
+            resolved_spec.namespace.clone(),
+            primary_output.clone(),
+            resolved_spec.task_count,
+            Arc::clone(&stop_flag),
+            tx,
+        );
+
+        let progress = (resolved_spec.task_count > 1).then_some((0, resolved_spec.task_count));
+        info!(job_id = id, k8s_job = %k8s_job_name, "Submitted live Kubernetes batch job");
+
+        self.jobs.push(JobRecord {
+            id,
+            name: resolved_spec.job_stem.clone(),
+            engine_id: resolved_spec.engine_id.clone(),
+            backend: format!("k8s:{}", resolved_spec.namespace),
+            external_job_id: Some(k8s_job_name.clone()),
+            parallel_progress: progress,
+            work_dir,
+            input_path: primary_input,
+            output_path: primary_output,
+            checkpoint_path: None,
+            fchk_path: None,
+            pid: None,
+            status: JobStatus::Queued,
+            started_at: Instant::now(),
+            elapsed_secs: 0.0,
+            scf_energies_ha: Vec::new(),
+            log_tail: vec![
+                format!("Submitted Kubernetes job '{k8s_job_name}' in ns '{}'", resolved_spec.namespace),
+                format!("Manifest: {}", manifest_path.display()),
+            ],
+        });
+        self.active.insert(
+            id,
+            ActiveKind::Kubernetes {
+                k8s_job_name,
+                namespace: resolved_spec.namespace,
+                cli,
+                stop_flag,
+                rx,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Writes input file(s) and a Slurm `.sbatch` script (`--array` when `tasks.len() > 1`),
+    /// invokes `sbatch --parsable`, and tracks live `squeue` / `sacct` status + logs asynchronously.
+    pub fn submit_slurm_job(
+        &mut self,
+        spec: &SlurmClusterSpec,
+        work_dir: PathBuf,
+        tasks: &[(String, String)],
+        cli: ClusterCliConfig,
+    ) -> Result<u64, JobError> {
+        fs::create_dir_all(&work_dir)?;
+        let mut task_outputs = Vec::with_capacity(tasks.len().max(1));
+        for (idx, (rel_name, contents)) in tasks.iter().enumerate() {
+            let p = work_dir.join(rel_name);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&p, contents)?;
+            let out_name = if tasks.len() > 1 {
+                format!("{}_task_{idx}.{}", spec.job_stem, spec.output_extension)
+            } else {
+                format!("{}.{}", spec.job_stem, spec.output_extension)
+            };
+            task_outputs.push(work_dir.join(out_name));
+        }
+        if task_outputs.is_empty() {
+            task_outputs.push(work_dir.join(format!("{}.{}", spec.job_stem, spec.output_extension)));
+        }
+
+        let mut resolved_spec = spec.clone();
+        resolved_spec.task_count = tasks.len().max(1);
+        let sbatch_text = build_slurm_sbatch_script(&resolved_spec);
+        let script_path = work_dir.join(format!("{}.sbatch", resolved_spec.job_stem));
+        fs::write(&script_path, &sbatch_text)?;
+
+        let slurm_job_id = sbatch_submit_script(&cli, &work_dir, &script_path)?;
+
+        let id = self.next_id;
+        self.next_id += 1;
+        let primary_input = tasks
+            .first()
+            .map(|(n, _)| work_dir.join(n))
+            .unwrap_or_else(|| {
+                work_dir.join(format!("{}.{}", resolved_spec.job_stem, resolved_spec.input_extension))
+            });
+        let primary_output = task_outputs[0].clone();
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        spawn_slurm_poller(
+            cli.clone(),
+            slurm_job_id.clone(),
+            task_outputs,
+            Arc::clone(&stop_flag),
+            tx,
+        );
+
+        let progress = (resolved_spec.task_count > 1).then_some((0, resolved_spec.task_count));
+        info!(job_id = id, slurm_id = %slurm_job_id, "Submitted Slurm HPC job");
+
+        self.jobs.push(JobRecord {
+            id,
+            name: resolved_spec.job_stem.clone(),
+            engine_id: resolved_spec.engine_id.clone(),
+            backend: format!("slurm:{}", resolved_spec.partition),
+            external_job_id: Some(slurm_job_id.clone()),
+            parallel_progress: progress,
+            work_dir,
+            input_path: primary_input,
+            output_path: primary_output,
+            checkpoint_path: None,
+            fchk_path: None,
+            pid: None,
+            status: JobStatus::Queued,
+            started_at: Instant::now(),
+            elapsed_secs: 0.0,
+            scf_energies_ha: Vec::new(),
+            log_tail: vec![
+                format!("Submitted Slurm job #{slurm_job_id} on partition '{}'", resolved_spec.partition),
+                format!("Script: {}", script_path.display()),
+            ],
+        });
+        self.active.insert(
+            id,
+            ActiveKind::Slurm {
+                slurm_job_id,
+                cli,
+                stop_flag,
+                rx,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Executes multiple tasks (e.g. conformer frames or scan steps) across up to `max_workers`
+    /// concurrent local worker threads without blocking the UI thread.
+    pub fn submit_local_parallel_batch(
+        &mut self,
+        batch_name: impl Into<String>,
+        engine_id: impl Into<String>,
+        work_dir: PathBuf,
+        tasks: Vec<BatchTaskInput>,
+        max_workers: usize,
+    ) -> Result<u64, JobError> {
+        fs::create_dir_all(&work_dir)?;
+        let total = tasks.len();
+        if total == 0 {
+            return Err(JobError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "parallel batch requires at least 1 task",
+            )));
+        }
+
+        for t in &tasks {
+            fs::create_dir_all(&t.cmd.work_dir)?;
+            if let Some(parent) = t.input_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&t.input_path, &t.input_contents)?;
+        }
+
+        let batch_name = batch_name.into();
+        let engine_id = engine_id.into();
+        let primary_input = tasks[0].input_path.clone();
+        let summary_log = work_dir.join(format!("{batch_name}_parallel.log"));
+
+        let id = self.next_id;
+        self.next_id += 1;
+        let worker_count = max_workers.max(1).min(total);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let completed_count = Arc::new(AtomicUsize::new(0));
+        let failed_code = Arc::new(Mutex::new(None::<i32>));
+        let queue = Arc::new(Mutex::new(VecDeque::from(tasks)));
+        let (tx, rx) = mpsc::channel();
+
+        let workers_alive = Arc::new(AtomicUsize::new(worker_count));
+        for w in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let stop_flag = Arc::clone(&stop_flag);
+            let completed_count = Arc::clone(&completed_count);
+            let failed_code = Arc::clone(&failed_code);
+            let workers_alive = Arc::clone(&workers_alive);
+            let tx = tx.clone();
+            let summary_log = summary_log.clone();
+
+            let _ = thread::Builder::new()
+                .name(format!("openmv-par-{id}-w{w}"))
+                .spawn(move || {
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        let next_task = {
+                            let mut guard = match queue.lock() {
+                                Ok(g) => g,
+                                Err(_) => break,
+                            };
+                            guard.pop_front()
+                        };
+                        let Some(task) = next_task else {
+                            break;
+                        };
+
+                        let task_exit = run_single_batch_task(&task, &stop_flag);
+                        let done = completed_count.fetch_add(1, Ordering::SeqCst) + 1;
+                        if let Err(code) = task_exit
+                            && let Ok(mut fg) = failed_code.lock()
+                            && fg.is_none()
+                        {
+                            *fg = Some(code);
+                        }
+
+                        let summary_line = match task_exit {
+                            Ok(()) => format!("[{done}/{total}] Finished {}", task.name),
+                            Err(code) => format!("[{done}/{total}] Failed {} (exit {code})", task.name),
+                        };
+                        if let Ok(mut lf) = fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&summary_log)
+                        {
+                            let _ = writeln!(lf, "{summary_line}");
+                        }
+
+                        let _ = tx.send(ClusterPollUpdate {
+                            status: JobStatus::Running,
+                            parallel_progress: Some((done, total)),
+                            log_lines: None,
+                            append_info: Some(summary_line),
+                            scf_energies: None,
+                            is_terminal: false,
+                        });
+                    }
+
+                    if workers_alive.fetch_sub(1, Ordering::SeqCst) == 1 {
+                        let cancelled = stop_flag.load(Ordering::Relaxed);
+                        let err_code = failed_code.lock().ok().and_then(|g| *g);
+                        let final_status = if cancelled {
+                            JobStatus::Cancelled
+                        } else if let Some(code) = err_code {
+                            JobStatus::Failed(code)
+                        } else {
+                            JobStatus::Completed
+                        };
+                        let done = completed_count.load(Ordering::SeqCst);
+                        let _ = tx.send(ClusterPollUpdate {
+                            status: final_status,
+                            parallel_progress: Some((done, total)),
+                            log_lines: None,
+                            append_info: Some(format!("Parallel batch finished: {done}/{total} tasks.")),
+                            scf_energies: None,
+                            is_terminal: true,
+                        });
+                    }
+                });
+        }
+
+        info!(
+            job_id = id,
+            workers = worker_count,
+            total_tasks = total,
+            "Launched local parallel batch"
+        );
+
+        self.jobs.push(JobRecord {
+            id,
+            name: batch_name,
+            engine_id,
+            backend: format!("local-par({worker_count}w)"),
+            external_job_id: None,
+            parallel_progress: Some((0, total)),
+            work_dir,
+            input_path: primary_input,
+            output_path: summary_log,
+            checkpoint_path: None,
+            fchk_path: None,
+            pid: None,
+            status: JobStatus::Running,
+            started_at: Instant::now(),
+            elapsed_secs: 0.0,
+            scf_energies_ha: Vec::new(),
+            log_tail: vec![format!("Started local parallel batch ({total} tasks on {worker_count} workers)...")],
+        });
+        self.active.insert(
+            id,
+            ActiveKind::LocalParallel { stop_flag, rx },
         );
         Ok(id)
     }
@@ -365,16 +750,47 @@ impl JobManager {
                         finished.push((id, st));
                     }
                 }
+                ActiveKind::Kubernetes { rx, .. }
+                | ActiveKind::Slurm { rx, .. }
+                | ActiveKind::LocalParallel { rx, .. } => {
+                    while let Ok(upd) = rx.try_recv() {
+                        if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == id) {
+                            rec.status = upd.status;
+                            if upd.parallel_progress.is_some() {
+                                rec.parallel_progress = upd.parallel_progress;
+                            }
+                            if let Some(lines) = upd.log_lines {
+                                rec.log_tail = lines;
+                            }
+                            if let Some(info) = upd.append_info {
+                                push_tail(&mut rec.log_tail, info, 80);
+                            }
+                            if let Some(scf) = upd.scf_energies
+                                && !scf.is_empty()
+                            {
+                                rec.scf_energies_ha = scf;
+                            }
+                        }
+                        if upd.is_terminal {
+                            finished.push((id, upd.status));
+                        }
+                    }
+                }
             }
         }
 
         for (id, st) in finished {
-            if let Some(ActiveKind::OpenQcRpc { mut child, mut stdin, .. }) = self.active.remove(&id)
-            {
-                let _ = stdin.take();
-                let _ = child.wait();
-            } else {
-                self.active.remove(&id);
+            match self.active.remove(&id) {
+                Some(ActiveKind::OpenQcRpc { mut child, mut stdin, .. }) => {
+                    let _ = stdin.take();
+                    let _ = child.wait();
+                }
+                Some(ActiveKind::Kubernetes { stop_flag, .. })
+                | Some(ActiveKind::Slurm { stop_flag, .. })
+                | Some(ActiveKind::LocalParallel { stop_flag, .. }) => {
+                    stop_flag.store(true, Ordering::Relaxed);
+                }
+                _ => {}
             }
             if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == id) {
                 rec.status = st;
@@ -383,16 +799,17 @@ impl JobManager {
         }
 
         for rec in &mut self.jobs {
-            if rec.status == JobStatus::Running {
+            if matches!(rec.status, JobStatus::Running | JobStatus::Queued) {
                 rec.elapsed_secs = rec.started_at.elapsed().as_secs_f64();
             }
-            if rec.engine_id != "openqc" && (rec.status == JobStatus::Running || rec.log_tail.is_empty()) {
+            if rec.backend == "local" && (rec.status == JobStatus::Running || rec.log_tail.is_empty()) {
                 refresh_log_tail(rec, 80);
             }
         }
     }
 
-    /// Terminates a running job and its full child process tree so computational links are never orphaned.
+    /// Terminates a running job (local process tree, OpenQC-RS RPC, Kubernetes Job, Slurm ID,
+    /// or local parallel batch) so computational workers are never orphaned.
     pub fn cancel_job(&mut self, id: u64) -> Result<(), JobError> {
         let Some(handle) = self.active.remove(&id) else {
             if self.jobs.iter().any(|j| j.id == id) {
@@ -401,6 +818,7 @@ impl JobManager {
             return Err(JobError::NotFound(id));
         };
 
+        let mut cancel_msg: Option<&str> = None;
         match handle {
             ActiveKind::Subprocess { mut child } => {
                 let pid = child.id();
@@ -425,16 +843,42 @@ impl JobManager {
                 let _ = stdin.take();
                 let pid = child.id();
                 kill_process_tree(pid, &mut child);
+                cancel_msg = Some("Cancelled via OpenQC-RS RPC.");
+            }
+            ActiveKind::Kubernetes {
+                k8s_job_name,
+                namespace,
+                cli,
+                stop_flag,
+                ..
+            } => {
+                stop_flag.store(true, Ordering::Relaxed);
+                kubectl_delete_job(&cli, &k8s_job_name, &namespace);
+                cancel_msg = Some("Cancelled and deleted Kubernetes batch Job.");
+            }
+            ActiveKind::Slurm {
+                slurm_job_id,
+                cli,
+                stop_flag,
+                ..
+            } => {
+                stop_flag.store(true, Ordering::Relaxed);
+                slurm_cancel_job(&cli, &slurm_job_id);
+                cancel_msg = Some("Cancelled Slurm HPC job via scancel.");
+            }
+            ActiveKind::LocalParallel { stop_flag, .. } => {
+                stop_flag.store(true, Ordering::Relaxed);
+                cancel_msg = Some("Cancelled local parallel batch.");
             }
         }
 
         if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == id) {
             rec.status = JobStatus::Cancelled;
             rec.elapsed_secs = rec.started_at.elapsed().as_secs_f64();
-            if rec.engine_id != "openqc" {
-                refresh_log_tail(rec, 80);
+            if let Some(msg) = cancel_msg {
+                push_tail(&mut rec.log_tail, msg.into(), 80);
             } else {
-                push_tail(&mut rec.log_tail, "Cancelled via OpenQC-RS RPC.".into(), 80);
+                refresh_log_tail(rec, 80);
             }
         }
         Ok(())
@@ -543,6 +987,102 @@ fn kill_process_tree(pid: u32, child: &mut Child) {
     }
 }
 
+fn build_process_command(cmd: &PreparedCommand) -> Result<Command, std::io::Error> {
+    if let Some(parent) = cmd.stdout_log_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut proc_cmd = Command::new(&cmd.executable);
+    proc_cmd.args(&cmd.args).current_dir(&cmd.work_dir);
+
+    if let Some(ref stdin_path) = cmd.stdin_input_path {
+        let in_file = File::open(stdin_path)?;
+        proc_cmd.stdin(Stdio::from(in_file));
+    } else {
+        proc_cmd.stdin(Stdio::null());
+    }
+
+    if cmd.capture_stdout_to_log {
+        let out_file = File::create(&cmd.stdout_log_path)?;
+        let err_file = out_file.try_clone()?;
+        proc_cmd
+            .stdout(Stdio::from(out_file))
+            .stderr(Stdio::from(err_file));
+    } else {
+        // Engine writes directly to `stdout_log_path`; isolate stderr to a companion file to prevent Windows sharing-lock errors.
+        let stderr_path = cmd.stdout_log_path.with_extension("stderr.log");
+        if let Ok(err_file) = File::create(&stderr_path) {
+            proc_cmd.stdout(Stdio::null()).stderr(Stdio::from(err_file));
+        } else {
+            proc_cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+
+    for (k, v) in &cmd.env {
+        if k == "GAUSS_SCRDIR" && !v.trim().is_empty() {
+            let _ = fs::create_dir_all(v.trim());
+        }
+        proc_cmd.env(k, v);
+    }
+
+    // Group and prepend library/executable directories cleanly onto existing env path lists.
+    let mut grouped: HashMap<&str, Vec<PathBuf>> = HashMap::new();
+    for (var, dir) in &cmd.env_prepend_paths {
+        grouped.entry(var.as_str()).or_default().push(dir.clone());
+    }
+    for (var, mut dirs) in grouped {
+        if let Some(existing) = std::env::var_os(var) {
+            dirs.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            proc_cmd.env(var, joined);
+        }
+    }
+
+    Ok(proc_cmd)
+}
+
+fn run_single_batch_task(task: &BatchTaskInput, stop_flag: &AtomicBool) -> Result<(), i32> {
+    let mut cmd = build_process_command(&task.cmd).map_err(|_| -1)?;
+
+    let mut child = cmd.spawn().map_err(|_| -1)?;
+    let pid = child.id();
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            kill_process_tree(pid, &mut child);
+            return Err(-1);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(status.code().unwrap_or(-1))
+                };
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => return Err(-1),
+        }
+    }
+}
+
+fn parse_scf_energy_line(line: &str) -> Option<f64> {
+    if let Some(idx) = line.find("SCF Done:") {
+        if let Some((_, rhs)) = line[idx..].split_once('=') {
+            return rhs.split_whitespace().next().and_then(|s| s.parse::<f64>().ok());
+        }
+    } else if let Some(rhs) = line.trim().strip_prefix("FINAL SINGLE POINT ENERGY") {
+        return rhs.split_whitespace().next().and_then(|s| s.parse::<f64>().ok());
+    }
+    None
+}
+
+pub(crate) fn extract_scf_energies_from_lines(lines: &[String]) -> Vec<f64> {
+    lines.iter().filter_map(|l| parse_scf_energy_line(l)).collect()
+}
+
 fn refresh_log_tail(rec: &mut JobRecord, max_lines: usize) {
     let Ok(file) = File::open(&rec.output_path) else {
         return;
@@ -552,16 +1092,9 @@ fn refresh_log_tail(rec: &mut JobRecord, max_lines: usize) {
     let mut energies: Vec<f64> = Vec::new();
 
     for line in reader.lines().map_while(Result::ok) {
-        if let Some(idx) = line.find("SCF Done:") {
-            if let Some((_, rhs)) = line[idx..].split_once('=')
-                && let Some(val) = rhs.split_whitespace().next().and_then(|s| s.parse::<f64>().ok())
-                {
-                    energies.push(val);
-                }
-        } else if let Some(rhs) = line.trim().strip_prefix("FINAL SINGLE POINT ENERGY")
-            && let Some(val) = rhs.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()) {
-                energies.push(val);
-            }
+        if let Some(val) = parse_scf_energy_line(&line) {
+            energies.push(val);
+        }
         ring.push(line);
         if ring.len() > max_lines {
             ring.remove(0);
@@ -598,8 +1131,8 @@ mod tests {
                 "echo SCF Done:  E(RB3LYP) =  -76.4089535432     A.U. & echo Normal termination".into(),
             ],
             work_dir: dir.clone(),
-            env: Vec::new(),
             stdout_log_path: log_path.clone(),
+            ..Default::default()
         };
         #[cfg(not(target_os = "windows"))]
         let cmd = PreparedCommand {
@@ -609,8 +1142,8 @@ mod tests {
                 "echo 'SCF Done:  E(RB3LYP) =  -76.4089535432     A.U.'; echo 'Normal termination'".into(),
             ],
             work_dir: dir.clone(),
-            env: Vec::new(),
             stdout_log_path: log_path.clone(),
+            ..Default::default()
         };
 
         let mut mgr = JobManager::new();
@@ -645,16 +1178,16 @@ mod tests {
             executable: PathBuf::from("cmd"),
             args: vec!["/C".into(), "ping -n 15 127.0.0.1 >nul".into()],
             work_dir: dir.clone(),
-            env: Vec::new(),
             stdout_log_path: log_path,
+            ..Default::default()
         };
         #[cfg(not(target_os = "windows"))]
         let cmd = PreparedCommand {
             executable: PathBuf::from("sleep"),
             args: vec!["15".into()],
             work_dir: dir.clone(),
-            env: Vec::new(),
             stdout_log_path: log_path,
+            ..Default::default()
         };
 
         let mut mgr = JobManager::new();
@@ -705,6 +1238,260 @@ mod tests {
             "auto",
         );
         assert!(res.is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_kubernetes_single_and_indexed_manifests() {
+        assert_eq!(sanitize_k8s_name("Calc_Job_01!"), "calc-job-01");
+        let single = K8sClusterSpec {
+            job_stem: "water_opt".into(),
+            engine_id: "openqc".into(),
+            input_extension: "gjf".into(),
+            output_extension: "log".into(),
+            namespace: "chem-ns".into(),
+            container_image: "ghcr.io/example/openqc:latest".into(),
+            pvc_claim: "scratch-pvc".into(),
+            cpu_cores: 4,
+            memory_gi: 8,
+            gpu_count: 1,
+            parallelism: 2,
+            task_count: 1,
+        };
+        let yaml_single = build_kubernetes_job_yaml(&single);
+        assert!(yaml_single.contains("name: water-opt"));
+        assert!(yaml_single.contains("nvidia.com/gpu: 1"));
+        assert!(!yaml_single.contains("completionMode: Indexed"));
+
+        let indexed = K8sClusterSpec {
+            task_count: 4,
+            ..single
+        };
+        let yaml_idx = build_kubernetes_job_yaml(&indexed);
+        assert!(yaml_idx.contains("completionMode: Indexed"));
+        assert!(yaml_idx.contains("completions: 4"));
+        assert!(yaml_idx.contains("parallelism: 2"));
+        assert!(yaml_idx.contains("JOB_COMPLETION_INDEX"));
+    }
+
+    #[test]
+    fn builds_slurm_single_and_array_scripts() {
+        let single = SlurmClusterSpec {
+            job_stem: "benzene_scan".into(),
+            engine_id: "gaussian".into(),
+            input_extension: "gjf".into(),
+            output_extension: "log".into(),
+            partition: "gpu".into(),
+            nodes: 1,
+            tasks_per_node: 4,
+            cpus_per_task: 8,
+            memory_gi: 32,
+            walltime: "02:00:00".into(),
+            gpu_count: 2,
+            parallelism: 2,
+            task_count: 1,
+        };
+        let sbatch_single = build_slurm_sbatch_script(&single);
+        assert!(sbatch_single.contains("#SBATCH --gres=gpu:2"));
+        assert!(sbatch_single.contains("g16 < benzene_scan.gjf > benzene_scan.log"));
+        assert!(!sbatch_single.contains("--array="));
+
+        let array_spec = SlurmClusterSpec {
+            task_count: 5,
+            ..single
+        };
+        let sbatch_arr = build_slurm_sbatch_script(&array_spec);
+        assert!(sbatch_arr.contains("#SBATCH --array=0-4%2"));
+        assert!(sbatch_arr.contains("SLURM_ARRAY_TASK_ID"));
+    }
+
+    fn write_mock_script(dir: &Path, stem: &str, body_win: &str, body_unix: &str) -> crate::cluster::CliCommandSpec {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = body_unix;
+            let p = dir.join(format!("{stem}.cmd"));
+            fs::write(&p, format!("@echo off\r\n{body_win}\r\n")).unwrap();
+            crate::cluster::CliCommandSpec::with_prefix_args("cmd", vec!["/C".into(), p.to_string_lossy().into_owned()])
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = body_win;
+            let p = dir.join(format!("{stem}.sh"));
+            fs::write(&p, format!("#!/bin/sh\n{body_unix}\n")).unwrap();
+            crate::cluster::CliCommandSpec::with_prefix_args("sh", vec![p.to_string_lossy().into_owned()])
+        }
+    }
+
+    #[test]
+    fn submits_polls_and_cancels_mock_kubernetes_and_slurm_jobs() {
+        let dir = unique_temp_dir("cluster_mocks");
+        fs::create_dir_all(&dir).unwrap();
+
+        // Missing binary returns graceful ClusterCommand error.
+        let mut mgr = JobManager::new();
+        let bad_cli = ClusterCliConfig {
+            kubectl: crate::cluster::CliCommandSpec::new("nonexistent_kubectl_xyz_999"),
+            sbatch: crate::cluster::CliCommandSpec::new("nonexistent_sbatch_xyz_999"),
+            ..ClusterCliConfig::default()
+        };
+        let k_spec = K8sClusterSpec {
+            job_stem: "water_k8s".into(),
+            engine_id: "openqc".into(),
+            input_extension: "gjf".into(),
+            output_extension: "log".into(),
+            namespace: "chem".into(),
+            container_image: "openqc:test".into(),
+            pvc_claim: "pvc".into(),
+            cpu_cores: 2,
+            memory_gi: 4,
+            gpu_count: 0,
+            parallelism: 2,
+            task_count: 2,
+        };
+        assert!(matches!(
+            mgr.submit_kubernetes_job(&k_spec, dir.join("bad_k8s"), &[("a.gjf".into(), "x".into())], bad_cli.clone()),
+            Err(JobError::ClusterCommand { .. })
+        ));
+
+        // Mock kubectl that succeeds apply, returns Complete JSON + SCF logs.
+        let mock_kubectl = write_mock_script(
+            &dir,
+            "mock_kubectl",
+            "if \"%1\"==\"apply\" goto do_apply\r\nif \"%1\"==\"get\" goto do_get\r\nif \"%1\"==\"logs\" goto do_logs\r\nif \"%1\"==\"delete\" goto do_delete\r\nexit /b 1\r\n:do_apply\r\necho job.batch/water-k8s\r\nexit /b 0\r\n:do_get\r\necho {\"status\":{\"succeeded\":2,\"active\":0,\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}\r\nexit /b 0\r\n:do_logs\r\necho SCF Done:  E(RHF) =  -76.123456789 A.U.\r\nexit /b 0\r\n:do_delete\r\necho deleted > \"deleted_marker.txt\"\r\nexit /b 0",
+            "case \"$1\" in\n  apply) echo 'job.batch/water-k8s';;\n  get) echo '{\"status\":{\"succeeded\":2,\"active\":0,\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}';;\n  logs) echo 'SCF Done:  E(RHF) =  -76.123456789 A.U.';;\n  delete) echo deleted > deleted_marker.txt;;\nesac",
+        );
+
+        let cli = ClusterCliConfig {
+            kubectl: mock_kubectl,
+            poll_interval: Duration::from_millis(30),
+            ..ClusterCliConfig::default()
+        };
+        let tasks = vec![
+            ("water_k8s_task_0.gjf".into(), "# RHF/STO-3G".into()),
+            ("water_k8s_task_1.gjf".into(), "# RHF/STO-3G".into()),
+        ];
+        let k8s_id = mgr.submit_kubernetes_job(&k_spec, dir.join("k8s_run"), &tasks, cli).unwrap();
+        for _ in 0..50 {
+            mgr.poll_updates();
+            if mgr.jobs.iter().find(|j| j.id == k8s_id).unwrap().status == JobStatus::Completed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let krec = mgr.jobs.iter().find(|j| j.id == k8s_id).unwrap();
+        assert_eq!(krec.status, JobStatus::Completed);
+        assert_eq!(krec.external_job_id.as_deref(), Some("water-k8s"));
+        assert_eq!(krec.parallel_progress, Some((2, 2)));
+        assert!(!krec.scf_energies_ha.is_empty());
+
+        // Mock Slurm that submits (sbatch -> 424242), stays PENDING while squeue runs, and cancels via scancel.
+        let scancel_marker = dir.join("scanceled.txt");
+        let mock_sbatch = write_mock_script(
+            &dir,
+            "mock_sbatch",
+            "echo 424242;mycluster",
+            "echo '424242;mycluster'",
+        );
+        let mock_squeue = write_mock_script(
+            &dir,
+            "mock_squeue",
+            "echo PENDING",
+            "echo PENDING",
+        );
+        let mock_scancel = write_mock_script(
+            &dir,
+            "mock_scancel",
+            &format!("echo %1 > \"{}\"", scancel_marker.display()),
+            &format!("echo \"$1\" > \"{}\"", scancel_marker.display()),
+        );
+        let slurm_cli = ClusterCliConfig {
+            sbatch: mock_sbatch,
+            squeue: mock_squeue,
+            scancel: mock_scancel,
+            poll_interval: Duration::from_millis(30),
+            ..ClusterCliConfig::default()
+        };
+        let s_spec = SlurmClusterSpec {
+            job_stem: "dimer_slurm".into(),
+            engine_id: "openqc".into(),
+            input_extension: "gjf".into(),
+            output_extension: "log".into(),
+            partition: "compute".into(),
+            nodes: 1,
+            tasks_per_node: 4,
+            cpus_per_task: 4,
+            memory_gi: 8,
+            walltime: "01:00:00".into(),
+            gpu_count: 0,
+            parallelism: 2,
+            task_count: 1,
+        };
+        let slurm_id = mgr
+            .submit_slurm_job(
+                &s_spec,
+                dir.join("slurm_run"),
+                &[("dimer_slurm.gjf".into(), "# RHF/STO-3G".into())],
+                slurm_cli,
+            )
+            .unwrap();
+        let srec = mgr.jobs.iter().find(|j| j.id == slurm_id).unwrap();
+        assert_eq!(srec.external_job_id.as_deref(), Some("424242"));
+        mgr.cancel_job(slurm_id).unwrap();
+        assert_eq!(mgr.jobs.iter().find(|j| j.id == slurm_id).unwrap().status, JobStatus::Cancelled);
+        assert!(scancel_marker.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runs_local_parallel_batch_across_workers() {
+        let dir = unique_temp_dir("local_par");
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut tasks = Vec::new();
+        for idx in 0..4 {
+            let in_path = dir.join(format!("conf_{idx}.gjf"));
+            let out_path = dir.join(format!("conf_{idx}.log"));
+            #[cfg(target_os = "windows")]
+            let cmd = PreparedCommand {
+                executable: PathBuf::from("cmd"),
+                args: vec!["/C".into(), format!("echo Done conf {idx}")],
+                work_dir: dir.clone(),
+                stdout_log_path: out_path,
+                ..Default::default()
+            };
+            #[cfg(not(target_os = "windows"))]
+            let cmd = PreparedCommand {
+                executable: PathBuf::from("sh"),
+                args: vec!["-c".into(), format!("echo Done conf {idx}")],
+                work_dir: dir.clone(),
+                stdout_log_path: out_path,
+                ..Default::default()
+            };
+            tasks.push(BatchTaskInput {
+                name: format!("conf_{idx}"),
+                input_path: in_path,
+                input_contents: "# RHF/STO-3G".into(),
+                cmd,
+            });
+        }
+
+        let mut mgr = JobManager::new();
+        let id = mgr
+            .submit_local_parallel_batch("ensemble", "mock", dir.clone(), tasks, 2)
+            .unwrap();
+        for _ in 0..60 {
+            mgr.poll_updates();
+            if mgr.jobs.iter().find(|j| j.id == id).unwrap().status != JobStatus::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let rec = mgr.jobs.iter().find(|j| j.id == id).unwrap();
+        assert_eq!(rec.status, JobStatus::Completed);
+        assert_eq!(rec.parallel_progress, Some((4, 4)));
+        assert!(!mgr.has_running_jobs());
         let _ = fs::remove_dir_all(&dir);
     }
 }

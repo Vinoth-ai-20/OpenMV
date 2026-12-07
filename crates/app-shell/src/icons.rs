@@ -43,6 +43,7 @@ pub enum Icon {
     ThemeToggle,
     WindowLayout,
     Help,
+    RunCalc,
 }
 
 /// Paints a crisp geometric vector icon inside `rect`.
@@ -293,6 +294,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(c, s * 0.62, stroke);
             painter.circle_filled(c + egui::vec2(0.0, s * 0.32), s * 0.11, color);
             painter.line_segment([c + egui::vec2(0.0, -s * 0.28), c + egui::vec2(0.0, s * 0.1)], stroke);
+        }
+        Icon::RunCalc => {
+            let pts = vec![
+                c + egui::vec2(-s * 0.42, -s * 0.52),
+                c + egui::vec2(s * 0.56, 0.0),
+                c + egui::vec2(-s * 0.42, s * 0.52),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
     }
 }
