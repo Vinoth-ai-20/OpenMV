@@ -10,11 +10,12 @@ This application is an **open-source (MIT) molecular workbench and external engi
 ## 2. Reference Verification Gaps
 
 - **Outer Installer Only:** The supplied reference artifact (`GaussView_6.0.16_win64.exe`) is an unextracted 32-bit NSIS v2.46 installer; internal GaussView DLLs and UI binaries were not extracted or decompiled.
-- **Unverified Log Variants:** Features marked `Unverified` in [FEATURE_INVENTORY.md](FEATURE_INVENTORY.md) (such as PCM solvation cavity mesh tesserae parsing and Optical Rotation Dispersion tables) require clean public sample output files to verify exact parser grammars before implementation.
+- **Pure-Rust 3D Cube / Orbital / ESP Evaluator (`molecular-orbitals::cube_gen`):** Any `.fchk` with basis-shell data (`Shell types`, exponents, contractions, MO coefficients, `Total SCF Density`) natively generates 3D **Molecular Orbitals**, **Electron Density**, **Spin Density**, and **Analytical Electrostatic Potential (`ESP`)** `.cub` grids on Rayon worker threads without needing external `cubegen` or Gaussian.
+- **PCM Solvation Cavity & ORD/ECD (`volumetric-data::pcm_cavity`, `gaussian-output-parser::log`, `spectra-viewer`):** OpenMV parses Gaussian PCM cavity summaries (`Solvent`, cavity area & volume), TD-DFT Rotatory Strengths (ECD), and Optical Rotation Dispersion (`ORD` `[Alpha]`) tables, and generates smooth pure-Rust VDW + solvent-probe PCM cavity & charge-mapped surfaces in real time.
 
-## 3. Platform & Feature Notes
+## 3. Platform & Export Notes
 
 - **UI Framework Decision:** Following the Phase 2.1 UI prototype gate (`gpui` lacked built-in Windows/cross-platform `wgpu` surface embedding), the desktop shell is implemented on `eframe` + `egui` + `egui_dock` + `egui_wgpu` + `egui_plot` over `wgpu 30`.
 - **Cross-Platform Verification:** Tested locally on Windows (`x86_64`) including headless `wgpu` rendering and OS process-tree job cancellation. Linux (`llvmpipe` / X11 / Wayland) and macOS (`aarch64` Metal) builds are defined in [ci.yml](.github/workflows/ci.yml) and await runner verification when pushed to CI.
-- **Linux Wayland Multi-Window Positioning:** Wayland restricts programmatic window placement; the workbench defaults to a unified dockable workspace.
-- **Raster vs Video Export:** High-DPI (`2560x1440` / `3840x2160`) offscreen `wgpu` PNG export and publication SVG export (MO diagrams & spectra) work natively in pure Rust; `.mp4` movie encoding requires external tooling.
+- **Linux Wayland Multi-Window Positioning:** Wayland restricts programmatic OS window placement; `preferences::detect_wayland_session()` automatically switches Linux Wayland sessions to `unified_single_window` (`egui_dock` unified workspace), also toggleable anytime in **Preferences -> Theme & Zed UI**.
+- **Raster, Animated GIF & Video Export (`image-export`):** High-DPI (`2560x1440` / `3840x2160`) offscreen `wgpu` PNG export, publication SVG export (MO diagrams & spectra), **pure-Rust multi-frame Animated GIF89a** (`export_animation_gif_with_device`), and numbered PNG sequence export work natively with zero external tools; optional `.mp4` encoding (`export_mp4_with_ffmpeg`) invokes external `ffmpeg` when present on `PATH`.

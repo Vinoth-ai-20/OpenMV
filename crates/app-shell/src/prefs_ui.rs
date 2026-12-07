@@ -138,6 +138,34 @@ pub fn draw_preferences_panel(ui: &mut Ui, state: &mut WorkbenchState) {
                     &mut state.prefs.workspace_layout.show_floating_hud,
                     "Show Translucent 3D Viewport HUD & Floating SmartSlide",
                 );
+                cols[1].checkbox(
+                    &mut state.prefs.workspace_layout.unified_single_window,
+                    "Unified Single-Window Dock Workspace (Wayland-Safe / No Floating OS Popouts)",
+                );
+                cols[1].separator();
+                cols[1].horizontal(|ui| {
+                    ui.strong("Keyboard Shortcuts (Keymap)");
+                    if ui.small_button("Reset Default Shortcuts").clicked() {
+                        state.prefs.keymap = preferences::KeymapPrefs::default();
+                        state.status_message = "Reset keyboard shortcuts to defaults".into();
+                    }
+                });
+                let km = &mut state.prefs.keymap;
+                for (lbl, binding) in [
+                    ("Run Calculation:", &mut km.run_calc),
+                    ("Calculation Setup:", &mut km.calc_setup),
+                    ("Molecule Builder:", &mut km.builder),
+                    ("Job Manager:", &mut km.job_manager),
+                    ("Log Viewer:", &mut km.log_viewer),
+                    ("Preferences:", &mut km.preferences),
+                    ("Atom List Editor:", &mut km.atom_list),
+                    ("Results & Spectra:", &mut km.spectra),
+                ] {
+                    cols[1].horizontal(|ui| {
+                        ui.label(lbl);
+                        ui.add(egui::TextEdit::singleline(binding).desired_width(120.0));
+                    });
+                }
                 cols[1].separator();
                 cols[1].strong("Separate OS Tool Windows");
                 cols[1].checkbox(

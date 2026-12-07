@@ -32,6 +32,10 @@ jobs:
             target: aarch64-apple-darwin
             asset_label: macos-aarch64
             bin_name: openmv
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset_label: macos-x86_64
+            bin_name: openmv
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

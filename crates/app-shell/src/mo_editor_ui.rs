@@ -3,7 +3,10 @@
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
-use molecular_orbitals::{HARTREE_TO_EV, MoDiagram, OrbitalOccupancy};
+use molecular_orbitals::{
+    HARTREE_TO_EV, MoDiagram, NativeCubeKind, NativeCubeQuality, OrbitalOccupancy,
+    generate_cube_from_fchk,
+};
 
 use crate::WorkbenchState;
 use crate::help_system::{HelpTopic, with_tip};
@@ -145,6 +148,27 @@ pub fn draw_mo_editor(ui: &mut Ui, state: &mut WorkbenchState) {
         }
         if let Some((ne, no)) = diag.active_electrons_and_orbitals() {
             ui.strong(format!("CAS({ne},{no})"));
+        }
+        if let Some(fchk) = state.active_fchk.clone() {
+            ui.separator();
+            let sel_mo = state.mo_ui.selected_mo.unwrap_or(1);
+            if ui.button(format!("Render 3D MO #{sel_mo}")).clicked() {
+                match generate_cube_from_fchk(
+                    &fchk,
+                    NativeCubeKind::MoAlpha(sel_mo),
+                    NativeCubeQuality::Medium,
+                ) {
+                    Ok(grid) => {
+                        state.surface_ui.push_cube(grid);
+                        state.surface_ui.mapped_idx = None;
+                        state.surface_ui.dual_lobe = true;
+                        state.surface_ui.isovalue = 0.03;
+                        state.win_surfaces_open = true;
+                        state.status_message = format!("Rendered 3D MO #{sel_mo} directly from .fchk");
+                    }
+                    Err(e) => state.status_message = format!("MO cube error: {e}"),
+                }
+            }
         }
     });
 

@@ -34,6 +34,8 @@ pub struct NormalMode {
     pub force_constant: Option<f64>,
     pub ir_intensity: Option<f64>,
     pub raman_activity: Option<f64>,
+    #[serde(default)]
+    pub vcd_rot_strength: Option<f64>,
     /// Atomic displacement vectors `[x, y, z]` per atom.
     pub displacements: Vec<[f64; 3]>,
 }
@@ -61,6 +63,21 @@ pub struct ElectronicTransition {
     pub wavelength_nm: f64,
     pub oscillator_strength: f64,
     pub spin_squared: Option<f64>,
+    #[serde(default)]
+    pub rotatory_strength_cgs: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrdRotation {
+    pub wavelength_nm: f64,
+    pub specific_rotation_deg: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PcmSummary {
+    pub solvent: Option<String>,
+    pub cavity_surface_area_a2: Option<f64>,
+    pub cavity_volume_a3: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +99,10 @@ pub struct GaussianLogData {
     pub anharmonic_fundamentals: Vec<AnharmonicBand>,
     pub nmr_shieldings: Vec<NmrShielding>,
     pub excited_states: Vec<ElectronicTransition>,
+    #[serde(default)]
+    pub ord_rotations: Vec<OrdRotation>,
+    #[serde(default)]
+    pub pcm_summary: Option<PcmSummary>,
     pub dipole_debye: Option<[f64; 3]>,
     pub dipole_total_debye: Option<f64>,
 }
@@ -124,6 +145,9 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
     let mut anharmonic_fundamentals: Vec<AnharmonicBand> = Vec::new();
     let mut nmr_shieldings: Vec<NmrShielding> = Vec::new();
     let mut excited_states: Vec<ElectronicTransition> = Vec::new();
+    let mut pending_rotatory_strengths: Vec<(usize, f64)> = Vec::new();
+    let mut ord_rotations: Vec<OrdRotation> = Vec::new();
+    let mut pcm_summary: Option<PcmSummary> = None;
     let mut dipole_debye: Option<[f64; 3]> = None;
     let mut dipole_total_debye: Option<f64> = None;
     let mut last_mulliken: Vec<f64> = Vec::new();
@@ -131,6 +155,7 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
     // Pending HPmodes or standard frequency block state
     let mut in_freq_section = false;
     let mut in_nmr_section = false;
+    let mut in_rotatory_section = false;
     let mut saw_hp_modes = false;
     let mut pending_modes: Vec<NormalMode> = Vec::new();
 
@@ -301,6 +326,7 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
                             force_constant: None,
                             ir_intensity: None,
                             raman_activity: None,
+                            vcd_rot_strength: None,
                             displacements: Vec::new(),
                         })
                         .collect();
@@ -325,6 +351,10 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
                     } else if trimmed.starts_with("Raman Activ") {
                         for (m, v) in pending_modes.iter_mut().zip(vals) {
                             m.raman_activity = Some(v);
+                        }
+                    } else if trimmed.starts_with("Rot. str.") || trimmed.starts_with("Rot. Str.") {
+                        for (m, v) in pending_modes.iter_mut().zip(vals) {
+                            m.vcd_rot_strength = Some(v);
                         }
                     }
                     continue;
@@ -453,6 +483,63 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
             continue;
         }
 
+        if trimmed.contains("Rotatory Strengths (R)") {
+            in_rotatory_section = true;
+            continue;
+        }
+        if in_rotatory_section {
+            if trimmed.is_empty()
+                || trimmed.starts_with("Ground to excited")
+                || trimmed.starts_with("Leave Link")
+                || trimmed.starts_with("****")
+            {
+                in_rotatory_section = false;
+            } else {
+                let cols: Vec<&str> = trimmed.split_whitespace().collect();
+                if cols.first().is_some_and(|c| *c == "state") {
+                    continue;
+                }
+                if cols.len() >= 5
+                    && let Ok(state_idx) = cols[0].parse::<usize>()
+                    && let Ok(r_val) = cols[cols.len() - 1].parse::<f64>()
+                {
+                    pending_rotatory_strengths.push((state_idx, r_val));
+                    continue;
+                }
+                in_rotatory_section = false;
+            }
+        }
+
+        if let Some(ord) = parse_ord_line(trimmed) {
+            ord_rotations.push(ord);
+            continue;
+        }
+
+        if trimmed.contains("Polarizable Continuum Model (PCM)") {
+            pcm_summary.get_or_insert_with(PcmSummary::default);
+        } else if trimmed.starts_with("Solvent") && trimmed.contains(':') {
+            if let Some((_, rhs)) = trimmed.split_once(':') {
+                let s = rhs.split(',').next().unwrap_or("").trim();
+                if !s.is_empty() {
+                    pcm_summary.get_or_insert_with(PcmSummary::default).solvent = Some(s.into());
+                }
+            }
+        } else if trimmed.contains("GePol: cavity surface area")
+            && let Some((_, rhs)) = trimmed.split_once('=')
+            && let Some(val) = rhs.split_whitespace().next().and_then(|s| s.parse::<f64>().ok())
+        {
+            pcm_summary
+                .get_or_insert_with(PcmSummary::default)
+                .cavity_surface_area_a2 = Some(val);
+        } else if trimmed.contains("GePol: cavity volume")
+            && let Some((_, rhs)) = trimmed.split_once('=')
+            && let Some(val) = rhs.split_whitespace().next().and_then(|s| s.parse::<f64>().ok())
+        {
+            pcm_summary
+                .get_or_insert_with(PcmSummary::default)
+                .cavity_volume_a3 = Some(val);
+        }
+
         if trimmed.starts_with("Summary of the potential surface scan:") {
             let mut saw_header = false;
             let mut vals: Vec<f64> = Vec::new();
@@ -494,6 +581,11 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
     if !pending_modes.is_empty() {
         normal_modes.extend(pending_modes);
     }
+    for (state_idx, r_val) in pending_rotatory_strengths {
+        if let Some(es) = excited_states.iter_mut().find(|e| e.state_index == state_idx) {
+            es.rotatory_strength_cgs = Some(r_val);
+        }
+    }
 
     if frames.is_empty() {
         frames.push(Molecule::new(1, name));
@@ -524,6 +616,8 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
         anharmonic_fundamentals,
         nmr_shieldings,
         excited_states,
+        ord_rotations,
+        pcm_summary,
         dipole_debye,
         dipole_total_debye,
     })
@@ -582,6 +676,38 @@ fn parse_excited_state_line(trimmed: &str) -> Option<ElectronicTransition> {
         wavelength_nm,
         oscillator_strength,
         spin_squared,
+        rotatory_strength_cgs: None,
+    })
+}
+
+fn parse_ord_line(trimmed: &str) -> Option<OrdRotation> {
+    if !(trimmed.contains("[Alpha]") || trimmed.contains("Molar optical rotation")) {
+        return None;
+    }
+    let toks: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut wavelength_nm = 589.3_f64;
+    for i in 0..toks.len() {
+        if toks[i].eq_ignore_ascii_case("nm")
+            && i > 0
+            && let Ok(wl) = toks[i - 1].trim_end_matches(&['(', ')', ',', ';'][..]).parse::<f64>()
+        {
+            wavelength_nm = wl;
+        } else if let Some(nm_s) = toks[i].strip_suffix("nm")
+            && let Ok(wl) = nm_s.parse::<f64>()
+        {
+            wavelength_nm = wl;
+        }
+    }
+    let eq_idx = toks.iter().rposition(|&t| t == "=" || t.ends_with('='))?;
+    let val_tok = if toks[eq_idx] == "=" {
+        toks.get(eq_idx + 1).copied()?
+    } else {
+        toks[eq_idx].split_once('=')?.1
+    };
+    let specific_rotation_deg = val_tok.trim_end_matches(&[',', ';', 'd', 'e', 'g'][..]).parse::<f64>().ok()?;
+    Some(OrdRotation {
+        wavelength_nm,
+        specific_rotation_deg,
     })
 }
 
@@ -634,5 +760,31 @@ mod tests {
         assert_eq!(data.excited_states.len(), 2);
         assert!((data.excited_states[1].wavelength_nm - 201.60).abs() < 1e-3);
         assert!((data.excited_states[1].oscillator_strength - 0.2210).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parse_synthetic_ecd_ord_and_pcm_blocks() {
+        let log_txt = "\
+ #P B3LYP/6-31G(d) TD OpticalRot SCRF=(PCM,Solvent=Water)
+ Polarizable Continuum Model (PCM)
+ Solvent              : Water, Eps=  78.355300
+ GePol: cavity surface area =    82.450 Ang**2
+ GePol: cavity volume       =    54.120 Ang**3
+ Excited State   1:      Singlet-A      4.5000 eV  275.52 nm  f=0.0850  <S**2>=0.000
+ 1/2[(r x del) + (r x p)] Rotatory Strengths (R) in cgs (10**-40 erg-esu-cm/Gauss):
+       state          XX          YY          ZZ     R(length)
+           1      -10.00       18.00      -24.00      -15.4200
+ Molar optical rotation: lambda = 589.3 nm   [Alpha] (D) =   -42.65 deg
+ Normal termination of Gaussian 16
+";
+        let data = parse_log_reader(std::io::BufReader::new(log_txt.as_bytes()), "chiral_pcm").unwrap();
+        let pcm = data.pcm_summary.unwrap();
+        assert_eq!(pcm.solvent.as_deref(), Some("Water"));
+        assert!((pcm.cavity_surface_area_a2.unwrap() - 82.45).abs() < 1e-3);
+        assert!((pcm.cavity_volume_a3.unwrap() - 54.12).abs() < 1e-3);
+        assert_eq!(data.excited_states[0].rotatory_strength_cgs, Some(-15.42));
+        assert_eq!(data.ord_rotations.len(), 1);
+        assert!((data.ord_rotations[0].wavelength_nm - 589.3).abs() < 1e-2);
+        assert!((data.ord_rotations[0].specific_rotation_deg + 42.65).abs() < 1e-3);
     }
 }

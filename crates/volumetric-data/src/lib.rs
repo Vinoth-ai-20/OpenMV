@@ -3,11 +3,13 @@
 
 pub mod contours;
 pub mod marching_cubes;
+pub mod pcm_cavity;
 
 pub use contours::{ContourSegment, SliceAxis, extract_plane_contours};
 pub use marching_cubes::{
     IsosurfaceMesh, extract_isosurface, mapped_rainbow_color, sample_world_angstrom,
 };
+pub use pcm_cavity::{PcmCavityGrids, PcmSolventPreset, generate_pcm_cavity_grids};
 
 use std::fmt::Write as _;
 use std::fs::File;

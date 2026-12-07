@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "app-shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1048,7 +1048,7 @@ dependencies = [
 
 [[package]]
 name = "external-engine-adapter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gaussian-io",
  "molecule-core",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "gaussian-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecular-geometry",
  "molecule-core",
@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "gaussian-output-parser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "molecular-geometry",
@@ -1399,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "image-export"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecular-geometry",
  "molecular-renderer",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "job-manager"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "external-engine-adapter",
  "serde",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "molecular-geometry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecule-core",
  "molecule-model",
@@ -1717,16 +1717,19 @@ dependencies = [
 
 [[package]]
 name = "molecular-orbitals"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gaussian-output-parser",
+ "molecule-core",
+ "rayon",
  "serde",
  "thiserror 2.0.21",
+ "volumetric-data",
 ]
 
 [[package]]
 name = "molecular-renderer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1742,7 +1745,7 @@ dependencies = [
 
 [[package]]
 name = "molecular-selection"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecular-geometry",
  "molecule-core",
@@ -1752,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "molecular-visualization"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecule-core",
  "molecule-model",
@@ -1762,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "molecule-builder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "molecule-core",
@@ -1772,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "molecule-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1780,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "molecule-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecule-core",
  "molecule-model",
@@ -1789,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "molecule-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecule-core",
  "serde",
@@ -2248,7 +2251,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openmv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "app-shell",
  "eframe",
@@ -2534,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "preferences"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2585,7 +2588,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "project-manager"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecule-core",
  "molecule-model",
@@ -3050,7 +3053,7 @@ dependencies = [
 
 [[package]]
 name = "spectra-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gaussian-output-parser",
  "serde",
@@ -3075,7 +3078,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "structure-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "molecular-geometry",
  "molecule-core",
@@ -3405,7 +3408,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vibration-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gaussian-output-parser",
  "molecule-core",
@@ -3415,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "volumetric-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "molecular-geometry",

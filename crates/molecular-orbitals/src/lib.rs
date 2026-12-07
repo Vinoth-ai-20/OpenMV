@@ -6,6 +6,9 @@ use gaussian_output_parser::FchkData;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
+pub mod cube_gen;
+pub use cube_gen::{CubeGenError, NativeCubeKind, NativeCubeQuality, generate_cube_from_fchk};
+
 pub const HARTREE_TO_EV: f64 = 27.211_386_245_988;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

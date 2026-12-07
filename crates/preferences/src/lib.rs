@@ -32,6 +32,16 @@ pub enum UiDensity {
     Comfortable,
 }
 
+/// Detects whether the current desktop session runs under Linux Wayland where multi-window
+/// programmatic OS placement is restricted by the compositor.
+#[must_use]
+pub fn detect_wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE")
+        .map(|v| v.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceLayoutPrefs {
@@ -43,6 +53,7 @@ pub struct WorkspaceLayoutPrefs {
     pub show_bottom_dock: bool,
     pub show_floating_hud: bool,
     pub sync_viewport_bg_with_theme: bool,
+    pub unified_single_window: bool,
 }
 
 impl Default for WorkspaceLayoutPrefs {
@@ -56,6 +67,7 @@ impl Default for WorkspaceLayoutPrefs {
             show_bottom_dock: false,
             show_floating_hud: true,
             sync_viewport_bg_with_theme: true,
+            unified_single_window: detect_wayland_session(),
         }
     }
 }
@@ -120,6 +132,34 @@ pub struct CalculationScheme {
     pub nproc: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeymapPrefs {
+    pub run_calc: String,
+    pub calc_setup: String,
+    pub builder: String,
+    pub job_manager: String,
+    pub log_viewer: String,
+    pub preferences: String,
+    pub atom_list: String,
+    pub spectra: String,
+}
+
+impl Default for KeymapPrefs {
+    fn default() -> Self {
+        Self {
+            run_calc: "F5".into(),
+            calc_setup: "Ctrl+G".into(),
+            builder: "Ctrl+B".into(),
+            job_manager: "Ctrl+J".into(),
+            log_viewer: "Ctrl+L".into(),
+            preferences: "Ctrl+D".into(),
+            atom_list: "Ctrl+Shift+A".into(),
+            spectra: "Ctrl+Shift+J".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPreferences {
@@ -130,6 +170,7 @@ pub struct AppPreferences {
     pub rebond_tolerance_angstrom: f64,
     pub recent_files: Vec<String>,
     pub workspace_layout: WorkspaceLayoutPrefs,
+    pub keymap: KeymapPrefs,
 }
 
 impl Default for AppPreferences {
@@ -155,6 +196,7 @@ impl Default for AppPreferences {
             rebond_tolerance_angstrom: 0.45,
             recent_files: Vec::new(),
             workspace_layout: WorkspaceLayoutPrefs::default(),
+            keymap: KeymapPrefs::default(),
         }
     }
 }

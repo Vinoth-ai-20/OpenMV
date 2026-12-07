@@ -161,6 +161,38 @@ pub fn raman_spectrum_from_modes(
     }
 }
 
+/// Computes signed Vibrational Circular Dichroism (VCD) spectra from `Rot. str.` values.
+#[must_use]
+pub fn vcd_spectrum(
+    name: impl Into<String>,
+    modes: &[gaussian_output_parser::NormalMode],
+    scale_factor: f64,
+    fwhm_cm1: f64,
+    shape: LineShape,
+) -> SpectrumSeries {
+    let sticks: Vec<StickPeak> = modes
+        .iter()
+        .filter(|m| m.frequency_cm1 > 0.0)
+        .filter_map(|m| {
+            let rot = m.vcd_rot_strength?;
+            Some(StickPeak {
+                position: m.frequency_cm1 * scale_factor,
+                intensity: rot,
+                label: format!("Mode {} ({:.1} cm^-1)", m.index, m.frequency_cm1 * scale_factor),
+            })
+        })
+        .collect();
+    let curve = broaden_peaks(&sticks, 400.0, 4000.0, 4.0, fwhm_cm1, shape);
+    SpectrumSeries {
+        name: name.into(),
+        x_label: "Wavenumber (cm^-1)".into(),
+        y_label: "VCD Rot. Strength (10^-44 esu^2 cm^2)".into(),
+        invert_x: true,
+        curve,
+        sticks,
+    }
+}
+
 #[must_use]
 pub fn anharmonic_ir_from_log(
     log: &GaussianLogData,
@@ -210,14 +242,49 @@ pub fn uv_vis_spectrum(
     x_max_nm: f64,
     hwhm_ev: f64,
 ) -> SpectrumSeries {
+    electronic_spectrum_impl(name, transitions, x_min_nm, x_max_nm, hwhm_ev, false)
+}
+
+/// Computes signed Electronic Circular Dichroism (ECD) spectra from TD-DFT rotatory strengths `R`.
+#[must_use]
+pub fn ecd_spectrum(
+    name: impl Into<String>,
+    transitions: &[ElectronicTransition],
+    x_min_nm: f64,
+    x_max_nm: f64,
+    hwhm_ev: f64,
+) -> SpectrumSeries {
+    electronic_spectrum_impl(name, transitions, x_min_nm, x_max_nm, hwhm_ev, true)
+}
+
+fn electronic_spectrum_impl(
+    name: impl Into<String>,
+    transitions: &[ElectronicTransition],
+    x_min_nm: f64,
+    x_max_nm: f64,
+    hwhm_ev: f64,
+    is_ecd: bool,
+) -> SpectrumSeries {
     let hwhm_ev = hwhm_ev.max(0.05);
     let sticks: Vec<StickPeak> = transitions
         .iter()
         .filter(|t| t.wavelength_nm > 0.0)
-        .map(|t| StickPeak {
-            position: t.wavelength_nm,
-            intensity: t.oscillator_strength * 40_000.0,
-            label: format!("S{} ({:.1} nm, f={:.3})", t.state_index, t.wavelength_nm, t.oscillator_strength),
+        .filter_map(|t| {
+            let intensity = if is_ecd {
+                t.rotatory_strength_cgs?
+            } else {
+                t.oscillator_strength * 40_000.0
+            };
+            let label = if is_ecd {
+                format!("S{} ({:.1} nm, R={:.2})", t.state_index, t.wavelength_nm, intensity)
+            } else {
+                format!("S{} ({:.1} nm, f={:.3})", t.state_index, t.wavelength_nm, t.oscillator_strength)
+            };
+            Some(StickPeak {
+                position: t.wavelength_nm,
+                intensity,
+                label,
+            })
         })
         .collect();
 
@@ -228,20 +295,32 @@ pub fn uv_vis_spectrum(
         .map(|i| {
             let nm = x_min_nm + i as f64 * step;
             let e_ev = EV_NM_CONST / nm.max(1.0);
-            let mut eps = 0.0_f64;
+            let mut val = 0.0_f64;
             for t in transitions {
+                let amp = if is_ecd {
+                    t.rotatory_strength_cgs.unwrap_or(0.0)
+                } else {
+                    t.oscillator_strength * 40_000.0
+                };
+                if amp == 0.0 {
+                    continue;
+                }
                 let de = e_ev - t.energy_ev;
                 let gauss = (-ln2 * (de / hwhm_ev).powi(2)).exp();
-                eps += t.oscillator_strength * 40_000.0 * gauss;
+                val += amp * gauss;
             }
-            [nm, eps]
+            [nm, val]
         })
         .collect();
 
     SpectrumSeries {
         name: name.into(),
         x_label: "Wavelength (nm)".into(),
-        y_label: "Molar Absorptivity (L/(mol*cm))".into(),
+        y_label: if is_ecd {
+            "Rotatory Strength R (10^-40 cgs)".into()
+        } else {
+            "Molar Absorptivity (L/(mol*cm))".into()
+        },
         invert_x: false,
         curve,
         sticks,

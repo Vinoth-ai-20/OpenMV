@@ -43,6 +43,30 @@ pub struct FchkData {
     pub cartesian_force_constants: Vec<f64>,
     pub vib_frequencies_cm1: Vec<f64>,
     pub vib_modes: Vec<f64>,
+    #[serde(default)]
+    pub pure_d_shells: bool,
+    #[serde(default)]
+    pub pure_f_shells: bool,
+    #[serde(default)]
+    pub shell_types: Vec<i32>,
+    #[serde(default)]
+    pub primitives_per_shell: Vec<usize>,
+    #[serde(default)]
+    pub shell_to_atom: Vec<usize>,
+    #[serde(default)]
+    pub primitive_exponents: Vec<f64>,
+    #[serde(default)]
+    pub contraction_coeffs: Vec<f64>,
+    #[serde(default)]
+    pub sp_contraction_coeffs: Vec<f64>,
+    #[serde(default)]
+    pub shell_coords_bohr: Vec<[f64; 3]>,
+    #[serde(default)]
+    pub nuclear_charges: Vec<f64>,
+    #[serde(default)]
+    pub total_scf_density: Vec<f64>,
+    #[serde(default)]
+    pub spin_scf_density: Vec<f64>,
 }
 
 impl FchkData {
@@ -116,10 +140,23 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
         cartesian_force_constants: Vec::new(),
         vib_frequencies_cm1: Vec::new(),
         vib_modes: Vec::new(),
+        pure_d_shells: false,
+        pure_f_shells: false,
+        shell_types: Vec::new(),
+        primitives_per_shell: Vec::new(),
+        shell_to_atom: Vec::new(),
+        primitive_exponents: Vec::new(),
+        contraction_coeffs: Vec::new(),
+        sp_contraction_coeffs: Vec::new(),
+        shell_coords_bohr: Vec::new(),
+        nuclear_charges: Vec::new(),
+        total_scf_density: Vec::new(),
+        spin_scf_density: Vec::new(),
     };
 
     enum ArrayTarget {
         AtomicNumbers,
+        NuclearCharges,
         Coordinates,
         RealAtomicWeights,
         AlphaOrbEnergies,
@@ -131,6 +168,15 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
         CartesianForceConstants,
         VibE2,
         VibModes,
+        ShellTypes,
+        PrimitivesPerShell,
+        ShellToAtom,
+        PrimitiveExponents,
+        ContractionCoeffs,
+        SpContractionCoeffs,
+        ShellCoords,
+        TotalScfDensity,
+        SpinScfDensity,
         Skip,
     }
 
@@ -173,6 +219,7 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
                             .map(|v| v.clamp(0, 118) as u8)
                             .collect();
                     }
+                    ArrayTarget::NuclearCharges => data.nuclear_charges = finished.reals,
                     ArrayTarget::Coordinates => {
                         data.coordinates_angstrom = finished
                             .reals
@@ -206,6 +253,25 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
                         data.vib_frequencies_cm1 = finished.reals;
                     }
                     ArrayTarget::VibModes => data.vib_modes = finished.reals,
+                    ArrayTarget::ShellTypes => {
+                        data.shell_types = finished.ints.into_iter().map(|v| v as i32).collect();
+                    }
+                    ArrayTarget::PrimitivesPerShell => {
+                        data.primitives_per_shell =
+                            finished.ints.into_iter().map(|v| v.max(0) as usize).collect();
+                    }
+                    ArrayTarget::ShellToAtom => {
+                        data.shell_to_atom =
+                            finished.ints.into_iter().map(|v| v.max(0) as usize).collect();
+                    }
+                    ArrayTarget::PrimitiveExponents => data.primitive_exponents = finished.reals,
+                    ArrayTarget::ContractionCoeffs => data.contraction_coeffs = finished.reals,
+                    ArrayTarget::SpContractionCoeffs => data.sp_contraction_coeffs = finished.reals,
+                    ArrayTarget::ShellCoords => {
+                        data.shell_coords_bohr = finished.reals.as_chunks::<3>().0.to_vec();
+                    }
+                    ArrayTarget::TotalScfDensity => data.total_scf_density = finished.reals,
+                    ArrayTarget::SpinScfDensity => data.spin_scf_density = finished.reals,
                     ArrayTarget::Dipole | ArrayTarget::Skip => {}
                 }
             }
@@ -227,6 +293,7 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
             let is_real = kind == "R";
             let target = match label {
                 "Atomic numbers" => ArrayTarget::AtomicNumbers,
+                "Nuclear charges" => ArrayTarget::NuclearCharges,
                 "Current cartesian coordinates" => ArrayTarget::Coordinates,
                 "Real atomic weights" => ArrayTarget::RealAtomicWeights,
                 "Alpha Orbital Energies" => ArrayTarget::AlphaOrbEnergies,
@@ -238,6 +305,15 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
                 "Cartesian Force Constants" => ArrayTarget::CartesianForceConstants,
                 "Vib-E2" => ArrayTarget::VibE2,
                 "Vib-Modes" => ArrayTarget::VibModes,
+                "Shell types" => ArrayTarget::ShellTypes,
+                "Number of primitives per shell" => ArrayTarget::PrimitivesPerShell,
+                "Shell to atom map" => ArrayTarget::ShellToAtom,
+                "Primitive exponents" => ArrayTarget::PrimitiveExponents,
+                "Contraction coefficients" => ArrayTarget::ContractionCoeffs,
+                "P(S=P) Contraction coefficients" => ArrayTarget::SpContractionCoeffs,
+                "Coordinates of each shell" => ArrayTarget::ShellCoords,
+                "Total SCF Density" => ArrayTarget::TotalScfDensity,
+                "Spin SCF Density" => ArrayTarget::SpinScfDensity,
                 _ => ArrayTarget::Skip,
             };
             if count > 0 {
@@ -260,6 +336,12 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
                 ("Number of basis functions", "I") => data.num_basis_functions = t1.parse().unwrap_or(0),
                 ("Number of independent functions", "I") => {
                     data.num_independent_functions = t1.parse().unwrap_or(0)
+                }
+                ("Pure/Cartesian d shells", "I") => {
+                    data.pure_d_shells = t1.parse::<i64>().unwrap_or(0) == 1
+                }
+                ("Pure/Cartesian f shells", "I") => {
+                    data.pure_f_shells = t1.parse::<i64>().unwrap_or(0) == 1
                 }
                 ("SCF Energy", "R") => data.scf_energy_ha = parse_fortran_f64(t1),
                 ("Total Energy", "R") => data.total_energy_ha = parse_fortran_f64(t1),
@@ -299,6 +381,10 @@ mod tests {
         assert_eq!(fchk.real_atomic_weights.len(), 6);
         assert_eq!(fchk.cartesian_force_constants.len(), 171);
         assert!(fchk.dipole_moment_au.is_some());
+        assert_eq!(fchk.shell_types.len(), 22);
+        assert_eq!(fchk.primitive_exponents.len(), 44);
+        assert_eq!(fchk.total_scf_density.len(), 1711);
+        assert!(fchk.pure_d_shells);
 
         let mol = fchk.to_molecule(1);
         assert_eq!(mol.atoms.len(), 6);

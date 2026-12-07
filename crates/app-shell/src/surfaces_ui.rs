@@ -2,9 +2,11 @@
 //! cube subtraction (`A - B`), and 2D contour plane slicer UI.
 
 use egui::Ui;
+use molecular_orbitals::{NativeCubeKind, NativeCubeQuality, generate_cube_from_fchk};
 use molecular_renderer::{RenderScene, SurfaceDisplayMode, SurfaceRenderMesh};
 use volumetric_data::{
-    ContourSegment, SliceAxis, VolumetricGrid, extract_isosurface, extract_plane_contours,
+    ContourSegment, PcmSolventPreset, SliceAxis, VolumetricGrid, extract_isosurface,
+    extract_plane_contours, generate_pcm_cavity_grids,
 };
 
 use crate::WorkbenchState;
@@ -36,6 +38,7 @@ pub struct SurfaceUiState {
     pub contour_levels: usize,
     pub dirty: bool,
     pub revision: u64,
+    pub pcm_solvent_idx: usize,
     pub cached_surfaces: Vec<SurfaceRenderMesh>,
     pub cached_contours: Vec<ContourSegment>,
 }
@@ -61,6 +64,7 @@ impl Default for SurfaceUiState {
             contour_levels: 5,
             dirty: true,
             revision: 0,
+            pcm_solvent_idx: 0,
             cached_surfaces: Vec::new(),
             cached_contours: Vec::new(),
         }
@@ -178,6 +182,77 @@ pub fn draw_surfaces_panel(ui: &mut Ui, state: &mut WorkbenchState) {
             dirty = true;
         }
     });
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("PCM Cavity Solvent:");
+        let presets = [
+            PcmSolventPreset::Water,
+            PcmSolventPreset::Methanol,
+            PcmSolventPreset::Dmso,
+            PcmSolventPreset::Chloroform,
+            PcmSolventPreset::GasPhaseVdw,
+        ];
+        egui::ComboBox::from_id_salt("pcm_solvent_combo")
+            .selected_text(presets[state.surface_ui.pcm_solvent_idx.min(4)].label())
+            .show_ui(ui, |ui| {
+                for (idx, pr) in presets.iter().enumerate() {
+                    ui.selectable_value(&mut state.surface_ui.pcm_solvent_idx, idx, pr.label());
+                }
+            });
+        if ui.button("Generate PCM Cavity Surface").clicked()
+            && let Some(mol) = state.active_molecule().cloned()
+        {
+            let preset = presets[state.surface_ui.pcm_solvent_idx.min(4)];
+            let pcm = generate_pcm_cavity_grids(&mol, preset, 0.28);
+            let pot_idx = state.surface_ui.cubes.len();
+            state.surface_ui.cubes.push(pcm.potential_grid);
+            state.surface_ui.push_cube(pcm.cavity_grid);
+            state.surface_ui.mapped_idx = Some(pot_idx);
+            state.surface_ui.dual_lobe = false;
+            state.surface_ui.isovalue = 0.02;
+            state.surface_ui.mapped_min = -0.15;
+            state.surface_ui.mapped_max = 0.15;
+            dirty = true;
+            state.status_message = format!("Generated pure-Rust PCM cavity surface ({})", preset.label());
+        }
+        if let Some(pcm_log) = state.active_log.as_ref().and_then(|l| l.pcm_summary.as_ref()) {
+            let area = pcm_log
+                .cavity_surface_area_a2
+                .map(|a| format!("Area={a:.1} A^2"))
+                .unwrap_or_default();
+            let vol = pcm_log
+                .cavity_volume_a3
+                .map(|v| format!("Vol={v:.1} A^3"))
+                .unwrap_or_default();
+            ui.label(format!("Log PCM: {area} {vol}"));
+        }
+    });
+
+    if let Some(fchk) = state.active_fchk.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Native .fchk Evaluator:");
+            for (lbl, kind, dual, iso) in [
+                ("HOMO", NativeCubeKind::Homo, true, 0.03_f32),
+                ("LUMO", NativeCubeKind::Lumo, true, 0.03_f32),
+                ("Total Density", NativeCubeKind::Density, false, 0.02_f32),
+                ("ESP", NativeCubeKind::ElectrostaticPotential, false, 0.02_f32),
+            ] {
+                if ui.small_button(lbl).clicked() {
+                    match generate_cube_from_fchk(&fchk, kind, NativeCubeQuality::Medium) {
+                        Ok(grid) => {
+                            state.surface_ui.push_cube(grid);
+                            state.surface_ui.mapped_idx = None;
+                            state.surface_ui.dual_lobe = dual;
+                            state.surface_ui.isovalue = iso;
+                            dirty = true;
+                            state.status_message = format!("Evaluated native {lbl} cube from .fchk");
+                        }
+                        Err(e) => state.status_message = format!("Native .fchk cube error: {e}"),
+                    }
+                }
+            }
+        });
+    }
 
     if state.surface_ui.cubes.is_empty() {
         ui.separator();

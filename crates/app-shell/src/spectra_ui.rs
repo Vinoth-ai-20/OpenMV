@@ -10,8 +10,8 @@ use egui_plot::{Line, Plot, PlotPoints};
 use gaussian_output_parser::NormalMode;
 use spectra_viewer::{
     LineShape, MixtureComponent, SpectrumSeries, anharmonic_ir_from_log, boltzmann_weights,
-    export_spectra_svg, ir_spectrum_from_modes, mix_spectra, nmr_spectrum, raman_spectrum_from_modes,
-    uv_vis_spectrum,
+    ecd_spectrum, export_spectra_svg, ir_spectrum_from_modes, mix_spectra, nmr_spectrum,
+    raman_spectrum_from_modes, uv_vis_spectrum, vcd_spectrum,
 };
 use vibration_viewer::{default_atomic_masses, recalculate_isotopologue_modes, scale_modes};
 
@@ -37,6 +37,10 @@ pub struct SpectraUiState {
     pub line_shape: LineShape,
     pub show_anharmonic: bool,
     pub show_raman: bool,
+    pub show_vcd: bool,
+    pub traj_playing: bool,
+    pub traj_fps: f32,
+    pub traj_accum: f32,
     pub uv_hwhm_ev: f64,
     pub uv_min_nm: f64,
     pub uv_max_nm: f64,
@@ -62,6 +66,10 @@ impl Default for SpectraUiState {
             line_shape: LineShape::Lorentzian,
             show_anharmonic: true,
             show_raman: false,
+            show_vcd: false,
+            traj_playing: false,
+            traj_fps: 6.0,
+            traj_accum: 0.0,
             uv_hwhm_ev: 0.30,
             uv_min_nm: 150.0,
             uv_max_nm: 750.0,
@@ -124,6 +132,7 @@ fn draw_ir_raman(ui: &mut Ui, state: &mut WorkbenchState) {
     state.spectra_ui.fwhm_cm1.to_bits().hash(&mut h);
     (state.spectra_ui.line_shape as u8).hash(&mut h);
     state.spectra_ui.show_raman.hash(&mut h);
+    state.spectra_ui.show_vcd.hash(&mut h);
     state.spectra_ui.show_anharmonic.hash(&mut h);
     let sig = h.finish();
 
@@ -131,7 +140,15 @@ fn draw_ir_raman(ui: &mut Ui, state: &mut WorkbenchState) {
         let scaled = scale_modes(&log.normal_modes, state.spectra_ui.freq_scale);
         let mut series_to_plot: Vec<SpectrumSeries> = Vec::new();
         if !scaled.is_empty() {
-            if state.spectra_ui.show_raman {
+            if state.spectra_ui.show_vcd {
+                series_to_plot.push(vcd_spectrum(
+                    "VCD",
+                    &log.normal_modes,
+                    state.spectra_ui.freq_scale,
+                    state.spectra_ui.fwhm_cm1,
+                    state.spectra_ui.line_shape,
+                ));
+            } else if state.spectra_ui.show_raman {
                 series_to_plot.push(raman_spectrum_from_modes(
                     "Raman",
                     &scaled,
@@ -164,7 +181,10 @@ fn draw_ir_raman(ui: &mut Ui, state: &mut WorkbenchState) {
         ui.add(egui::Slider::new(&mut state.spectra_ui.freq_scale, 0.85..=1.10).text("Scale"));
         ui.add(egui::Slider::new(&mut state.spectra_ui.fwhm_cm1, 4.0..=60.0).text("FWHM cm⁻¹"));
         ui.checkbox(&mut state.spectra_ui.show_raman, "Raman");
-        if !state.spectra_ui.show_raman && !log.anharmonic_fundamentals.is_empty() {
+        if log.normal_modes.iter().any(|m| m.vcd_rot_strength.is_some()) {
+            ui.checkbox(&mut state.spectra_ui.show_vcd, "VCD");
+        }
+        if !state.spectra_ui.show_raman && !state.spectra_ui.show_vcd && !log.anharmonic_fundamentals.is_empty() {
             ui.checkbox(&mut state.spectra_ui.show_anharmonic, "Anharmonic Overlay");
         }
         ui.selectable_value(&mut state.spectra_ui.line_shape, LineShape::Lorentzian, "Lorentz");
@@ -232,17 +252,59 @@ fn draw_ir_raman(ui: &mut Ui, state: &mut WorkbenchState) {
 }
 
 fn draw_scf_opt(ui: &mut Ui, state: &mut WorkbenchState) {
+    if let Some((total, cur_idx)) = state
+        .active_group()
+        .filter(|g| g.frames.len() > 1)
+        .map(|g| (g.frames.len(), g.active_frame))
+    {
+        let mut idx = cur_idx + 1;
+        let mut new_frame: Option<usize> = None;
+        ui.horizontal_wrapped(|ui| {
+            let play_lbl = if state.spectra_ui.traj_playing {
+                "Pause Trajectory"
+            } else {
+                "Play Trajectory"
+            };
+            if ui.button(play_lbl).clicked() {
+                state.spectra_ui.traj_playing = !state.spectra_ui.traj_playing;
+            }
+            if ui.add(egui::Slider::new(&mut idx, 1..=total).text("Frame")).changed() {
+                new_frame = Some(idx.saturating_sub(1).min(total - 1));
+            }
+            ui.add(egui::Slider::new(&mut state.spectra_ui.traj_fps, 1.0..=24.0).text("FPS"));
+        });
+        if let Some(nf) = new_frame
+            && let Some(group) = state.active_group_mut()
+        {
+            group.active_frame = nf;
+        }
+        ui.separator();
+    }
+
     let Some(log) = &state.active_log else {
         ui.label("Open a Gaussian `.log` / `.out` file to view SCF / optimization / IRC curves.");
         return;
     };
     ui.label(format!(
-        "Termination: {} | SCF steps: {} | Opt steps: {}",
+        "Termination: {} | SCF steps: {} | Opt steps: {} | PES Scan pts: {}",
         if log.normal_termination { "Normal" } else { "Incomplete" },
         log.scf_energies_ha.len(),
-        log.optimization_steps.len()
+        log.optimization_steps.len(),
+        log.pes_scan_points.len()
     ));
-    if !log.scf_energies_ha.is_empty() {
+    if !log.pes_scan_points.is_empty() {
+        let pts: PlotPoints<'_> = log
+            .pes_scan_points
+            .iter()
+            .map(|p| [p.coord_values.first().copied().unwrap_or(p.step as f64), p.scf_energy_ha])
+            .collect();
+        Plot::new("pes_scan_1d_plot")
+            .x_axis_label("Scan Coordinate")
+            .y_axis_label("Energy (Hartree)")
+            .show(ui, |plot_ui| {
+                plot_ui.line(Line::new("1D PES Scan", pts));
+            });
+    } else if !log.scf_energies_ha.is_empty() {
         let pts: PlotPoints<'_> = log
             .scf_energies_ha
             .iter()
@@ -312,12 +374,34 @@ fn draw_uv_vis(ui: &mut Ui, state: &mut WorkbenchState) {
     }
 
     let uv = &state.spectra_ui.uv_cache.as_ref().unwrap().1;
+    let has_ecd = log.excited_states.iter().any(|e| e.rotatory_strength_cgs.is_some());
+    let ecd = has_ecd.then(|| {
+        ecd_spectrum(
+            "TD-DFT ECD",
+            &log.excited_states,
+            state.spectra_ui.uv_min_nm,
+            state.spectra_ui.uv_max_nm,
+            state.spectra_ui.uv_hwhm_ev,
+        )
+    });
+    if !log.ord_rotations.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Optical Rotation (ORD):");
+            for ord in &log.ord_rotations {
+                ui.monospace(format!("{:.1} nm: [alpha] = {:.2} deg", ord.wavelength_nm, ord.specific_rotation_deg));
+            }
+        });
+    }
     Plot::new("uv_vis_plot")
         .x_axis_label("Wavelength (nm)")
-        .y_axis_label("Molar Absorptivity")
+        .y_axis_label(if has_ecd { "Absorptivity / ECD R" } else { "Molar Absorptivity" })
         .show(ui, |plot_ui| {
             let pts: PlotPoints<'_> = uv.curve.iter().copied().collect();
             plot_ui.line(Line::new(&uv.name, pts));
+            if let Some(ref ecd_series) = ecd {
+                let ecd_pts: PlotPoints<'_> = ecd_series.curve.iter().copied().collect();
+                plot_ui.line(Line::new(&ecd_series.name, ecd_pts));
+            }
         });
 }
 

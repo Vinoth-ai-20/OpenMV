@@ -122,6 +122,9 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
         SetCoord(usize, usize, f64),
         SetFreeze(usize, bool),
         CycleOniom(usize),
+        CycleFragment(usize),
+        AssignSelectedFragment(Option<u16>),
+        AutoPartitionFragments,
     }
 
     let mut pending_op: Option<AtomListOp> = None;
@@ -130,7 +133,7 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
             ui.label("No active molecule.");
             return;
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format!(
                 "Atoms: {} | Bonds: {} | Selected: {}",
                 mol_orig.atoms.len(),
@@ -139,6 +142,22 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
             ));
             if !mol_orig.selection.atoms.is_empty() && ui.small_button("Clear Selection").clicked() {
                 pending_op = Some(AtomListOp::ClearSelection);
+            }
+            ui.separator();
+            ui.label("Atom Groups (BSSE / Fragment):");
+            if ui.small_button("Auto-Partition Connected").clicked() {
+                pending_op = Some(AtomListOp::AutoPartitionFragments);
+            }
+            if !mol_orig.selection.atoms.is_empty() {
+                if ui.small_button("Sel -> Frag 1").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedFragment(Some(1)));
+                }
+                if ui.small_button("Sel -> Frag 2").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedFragment(Some(2)));
+                }
+                if ui.small_button("Clear Frags").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedFragment(None));
+                }
             }
         });
         ui.separator();
@@ -150,7 +169,8 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
             .column(Column::auto().at_least(68.0))
             .column(Column::auto().at_least(68.0))
             .column(Column::auto().at_least(68.0))
-            .column(Column::auto().at_least(54.0))
+            .column(Column::auto().at_least(44.0))
+            .column(Column::auto().at_least(48.0))
             .column(Column::remainder())
             .header(20.0, |mut h| {
                 h.col(|ui| { ui.strong("#"); });
@@ -160,6 +180,7 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
                 h.col(|ui| { ui.strong("Z (Å)"); });
                 h.col(|ui| { ui.strong("Frz"); });
                 h.col(|ui| { ui.strong("ONIOM"); });
+                h.col(|ui| { ui.strong("Frag"); });
             })
             .body(|body| {
                 body.rows(20.0, mol_orig.atoms.len(), |mut row| {
@@ -200,6 +221,15 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
                             pending_op = Some(AtomListOp::CycleOniom(idx));
                         }
                     });
+                    row.col(|ui| {
+                        let frag_lbl = atom
+                            .fragment_group
+                            .map(|f| format!("F{f}"))
+                            .unwrap_or_else(|| "-".into());
+                        if ui.small_button(frag_lbl).clicked() {
+                            pending_op = Some(AtomListOp::CycleFragment(idx));
+                        }
+                    });
                 });
             });
     }
@@ -237,6 +267,63 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
                         Some(OniomLayer::Low) => None,
                     };
                     commit_molecule_edit(state, "Cycle ONIOM Layer", next);
+                }
+            }
+            AtomListOp::CycleFragment(idx) => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    next.atoms[idx].fragment_group = match next.atoms[idx].fragment_group {
+                        None => Some(1),
+                        Some(1) => Some(2),
+                        Some(2) => Some(3),
+                        _ => None,
+                    };
+                    commit_molecule_edit(state, "Cycle Atom Fragment Group", next);
+                }
+            }
+            AtomListOp::AssignSelectedFragment(frag) => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    for &idx in &next.selection.atoms {
+                        if let Some(atom) = next.atoms.get_mut(idx) {
+                            atom.fragment_group = frag;
+                        }
+                    }
+                    commit_molecule_edit(state, "Assign Atom Fragment Group", next);
+                }
+            }
+            AtomListOp::AutoPartitionFragments => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    let n = next.atoms.len();
+                    let mut adj = vec![Vec::new(); n];
+                    for b in &next.bonds {
+                        if b.a < n && b.b < n {
+                            adj[b.a].push(b.b);
+                            adj[b.b].push(b.a);
+                        }
+                    }
+                    let mut visited = vec![false; n];
+                    let mut frag_id = 0u16;
+                    for start in 0..n {
+                        if visited[start] {
+                            continue;
+                        }
+                        frag_id = frag_id.saturating_add(1);
+                        let mut stack = vec![start];
+                        visited[start] = true;
+                        while let Some(u) = stack.pop() {
+                            next.atoms[u].fragment_group = Some(frag_id);
+                            for &v in &adj[u] {
+                                if !visited[v] {
+                                    visited[v] = true;
+                                    stack.push(v);
+                                }
+                            }
+                        }
+                    }
+                    commit_molecule_edit(
+                        state,
+                        &format!("Auto-Partitioned {frag_id} Fragment Group(s)"),
+                        next,
+                    );
                 }
             }
         }

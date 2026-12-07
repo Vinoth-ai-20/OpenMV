@@ -219,6 +219,7 @@ pub fn recalculate_isotopologue_modes(
                 force_constant: None,
                 ir_intensity: None,
                 raman_activity: None,
+                vcd_rot_strength: None,
                 displacements: cart,
             }
         })

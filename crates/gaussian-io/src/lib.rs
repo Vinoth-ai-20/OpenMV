@@ -206,12 +206,14 @@ pub fn parse_gjf(text: &str, default_name: &str) -> Result<GaussianJobFile, Gaus
 
     if is_zmat {
         let mut zrows = Vec::with_capacity(geom_lines.len());
+        let mut zfrags = Vec::with_capacity(geom_lines.len());
         for (line_no, line) in &geom_lines {
             let toks: Vec<&str> = line.split_whitespace().collect();
             let kind = parse_atom_kind(toks[0]).map_err(|reason| GaussianIoError::Parse {
                 line: *line_no,
                 reason,
             })?;
+            zfrags.push(parse_fragment_group(toks[0]));
             let ref_dist_atom = toks
                 .get(1)
                 .map(|s| s.parse::<usize>().map(|n| n.saturating_sub(1)))
@@ -271,6 +273,9 @@ pub fn parse_gjf(text: &str, default_name: &str) -> Result<GaussianJobFile, Gaus
             });
         }
         mol.atoms = zmatrix_to_cartesian(&zrows)?;
+        for (atom, fg) in mol.atoms.iter_mut().zip(zfrags) {
+            atom.fragment_group = fg;
+        }
     } else {
         for (line_no, line) in &geom_lines {
             let toks: Vec<&str> = line.split_whitespace().collect();
@@ -284,6 +289,7 @@ pub fn parse_gjf(text: &str, default_name: &str) -> Result<GaussianJobFile, Gaus
                 line: *line_no,
                 reason,
             })?;
+            let fragment_group = parse_fragment_group(toks[0]);
             // Optional integer freeze flag (`0` or `-1`) before X Y Z
             let (frozen, coord_start) = if toks.len() >= 5 && toks[1].parse::<i32>().is_ok() && toks[2].contains('.') {
                 let flag = toks[1].parse::<i32>().unwrap_or(0);
@@ -316,6 +322,7 @@ pub fn parse_gjf(text: &str, default_name: &str) -> Result<GaussianJobFile, Gaus
                 AtomKind::TranslationVector => Atom::translation_vector([x, y, z]),
             };
             atom.frozen = frozen;
+            atom.fragment_group = fragment_group;
             if let Some(layer_tok) = toks.get(coord_start + 3) {
                 atom.oniom_layer = match layer_tok.to_ascii_uppercase().as_str() {
                     "H" => Some(OniomLayer::High),
@@ -445,6 +452,14 @@ pub fn load_gjf_file(path: &Path) -> Result<GaussianJobFile, GaussianIoError> {
     parse_gjf(&text, name)
 }
 
+fn parse_fragment_group(tok: &str) -> Option<u16> {
+    let lower = tok.to_ascii_lowercase();
+    let idx = lower.find("fragment=")?;
+    let rest = &lower[idx + "fragment=".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u16>().ok()
+}
+
 fn parse_atom_kind(tok: &str) -> Result<AtomKind, String> {
     let base = tok.split(['-', '(', '_']).next().unwrap_or(tok).trim();
     if base.eq_ignore_ascii_case("Tv") {
@@ -491,5 +506,24 @@ mod tests {
         let gjf_out = write_gjf(&job.link0, &job.route, mol, "");
         let reparsed = parse_gjf(&gjf_out, "water").unwrap();
         assert_eq!(reparsed.group.active().unwrap().atoms.len(), 3);
+    }
+
+    #[test]
+    fn roundtrips_fragment_group_assignments_in_gjf() {
+        let mut mol = Molecule::new(1, "Dimer");
+        let mut a1 = Atom::new(Element::O, [0.0, 0.0, 0.0]);
+        a1.fragment_group = Some(1);
+        let mut a2 = Atom::new(Element::O, [2.9, 0.0, 0.0]);
+        a2.fragment_group = Some(2);
+        mol.add_atom(a1);
+        mol.add_atom(a2);
+
+        let gjf = write_gjf(&Link0Directives::default(), "#P B3LYP/6-31G(d) Counterpoise=2", &mol, "");
+        assert!(gjf.contains("O(Fragment=1)"));
+        assert!(gjf.contains("O(Fragment=2)"));
+        let reparsed = parse_gjf(&gjf, "dimer").unwrap();
+        let rm = reparsed.group.active().unwrap();
+        assert_eq!(rm.atoms[0].fragment_group, Some(1));
+        assert_eq!(rm.atoms[1].fragment_group, Some(2));
     }
 }

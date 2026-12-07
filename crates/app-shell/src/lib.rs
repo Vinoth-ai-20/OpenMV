@@ -39,7 +39,10 @@ use glam::{Quat, Vec3};
 use graph_3d_ui::{Graph3DUiState, draw_3d_results_graph};
 use help_system::{HelpTopic, HelpUiState, draw_help_tutorial_panel, render_sticky_tooltip, with_tip};
 use icons::{Icon, icon_button, paint_icon, zed_icon_pill};
-use image_export::{render_scene_rgba_with_device, save_rgba_png};
+use image_export::{
+    export_animation_gif_with_device, export_mp4_with_ffmpeg, export_png_sequence_with_device,
+    render_scene_rgba_with_device, save_rgba_png, save_rgba_tiff,
+};
 use job_manager::JobManager;
 use jobs_ui::{JobsUiState, draw_current_jobs_and_prefs};
 use mo_editor_ui::{MoEditorUiState, draw_mo_editor};
@@ -80,6 +83,13 @@ pub enum ToolMode {
     SelectBrush,
     Inquire,
     BuildFragment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationExportFormat {
+    AnimatedGif,
+    PngSequence,
+    Mp4Ffmpeg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -955,9 +965,17 @@ impl WorkbenchApp {
                 .insert(resources);
         }
 
-        let dock_state = DockState::new(vec![DockTab::Viewport3D(1)]);
+        let mut dock_state = DockState::new(vec![DockTab::Viewport3D(1)]);
 
         let mut state = WorkbenchState::default();
+        if state.prefs.workspace_layout.unified_single_window {
+            state.win_log_viewer_open = false;
+            let _ = dock_state.main_surface_mut().split_right(
+                egui_dock::NodeIndex::root(),
+                0.65,
+                vec![DockTab::ViewFile],
+            );
+        }
         if let Some(path) = initial_path {
             state.open_path(path);
         } else {
@@ -1065,17 +1083,21 @@ impl WorkbenchFrameCtx<'_> {
     }
 
     pub fn focus_or_open_tab(&mut self, tab: DockTab) {
-        match tab {
-            DockTab::Viewport3D(_) => {
-                if let Some(loc) = self.dock_state.find_tab(&tab) {
-                    self.dock_state.set_focused_node_and_surface(loc.node_path());
-                    if let Ok(leaf) = self.dock_state.leaf_mut(loc.node_path()) {
-                        let _ = leaf.set_active_tab(loc.tab);
-                    }
-                } else {
-                    self.dock_state.push_to_focused_leaf(tab);
+        if self.state.prefs.workspace_layout.unified_single_window
+            || matches!(tab, DockTab::Viewport3D(_))
+        {
+            if let Some(loc) = self.dock_state.find_tab(&tab) {
+                self.dock_state.set_focused_node_and_surface(loc.node_path());
+                if let Ok(leaf) = self.dock_state.leaf_mut(loc.node_path()) {
+                    let _ = leaf.set_active_tab(loc.tab);
                 }
+            } else {
+                self.dock_state.push_to_focused_leaf(tab);
             }
+            return;
+        }
+        match tab {
+            DockTab::Viewport3D(_) => {}
             DockTab::ViewFile => self.state.win_log_viewer_open = true,
             DockTab::BuilderPalette => self.state.win_builder_open = true,
             DockTab::CalcSetup => self.state.win_calc_setup_open = true,
@@ -1093,24 +1115,15 @@ impl WorkbenchFrameCtx<'_> {
         }
     }
 
-    pub fn export_png_with_frame(&mut self, frame: &eframe::Frame) {
-        let Some(mol) = self.state.active_molecule() else {
-            return;
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("molecule_render.png")
-            .save_file()
-        else {
-            return;
-        };
+    fn render_active_export_rgba(&mut self, frame: &eframe::Frame) -> Option<Vec<u8>> {
+        let mol = self.state.active_molecule()?.clone();
         let Some(wgpu_state) = frame.wgpu_render_state() else {
-            self.state.status_message = "PNG export requires wgpu backend".into();
-            return;
+            self.state.status_message = "Image export requires wgpu backend".into();
+            return None;
         };
-
         let vp = self.state.primary_viewport().clone();
         let (dipole, vib_vecs, disp) = self.state.current_dipole_and_vib();
-        let mut scene = RenderScene::from_options(mol, &vp.options, dipole, disp, vib_vecs);
+        let mut scene = RenderScene::from_options(&mol, &vp.options, dipole, disp, vib_vecs);
         self.state.surface_ui.sync_and_apply_to_scene(&mut scene);
         match render_scene_rgba_with_device(
             &wgpu_state.device,
@@ -1121,9 +1134,26 @@ impl WorkbenchFrameCtx<'_> {
             self.state.export_width,
             self.state.export_height,
             self.state.export_transparent,
-        )
-        .and_then(|rgba| save_rgba_png(&path, self.state.export_width, self.state.export_height, &rgba))
-        {
+        ) {
+            Ok(rgba) => Some(rgba),
+            Err(e) => {
+                self.state.status_message = format!("Image export failed: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn export_png_with_frame(&mut self, frame: &eframe::Frame) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("molecule_render.png")
+            .save_file()
+        else {
+            return;
+        };
+        let Some(rgba) = self.render_active_export_rgba(frame) else {
+            return;
+        };
+        match save_rgba_png(&path, self.state.export_width, self.state.export_height, &rgba) {
             Ok(()) => {
                 self.state.status_message = format!(
                     "Exported {}x{} PNG to {}",
@@ -1133,6 +1163,170 @@ impl WorkbenchFrameCtx<'_> {
                 );
             }
             Err(e) => self.state.status_message = format!("PNG export failed: {e}"),
+        }
+    }
+
+    pub fn export_tiff_with_frame(&mut self, frame: &eframe::Frame) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("molecule_render.tiff")
+            .add_filter("TIFF Image", &["tiff", "tif"])
+            .save_file()
+        else {
+            return;
+        };
+        let Some(rgba) = self.render_active_export_rgba(frame) else {
+            return;
+        };
+        match save_rgba_tiff(&path, self.state.export_width, self.state.export_height, &rgba) {
+            Ok(()) => {
+                self.state.status_message = format!(
+                    "Exported {}x{} TIFF to {}",
+                    self.state.export_width,
+                    self.state.export_height,
+                    path.display()
+                );
+            }
+            Err(e) => self.state.status_message = format!("TIFF export failed: {e}"),
+        }
+    }
+
+    /// Exports multi-frame trajectory or active normal-mode harmonic vibration as an
+    /// animated GIF89a, numbered PNG sequence, or `.mp4` (via external `ffmpeg`).
+    pub fn export_animation_with_frame(
+        &mut self,
+        frame: &eframe::Frame,
+        fmt: AnimationExportFormat,
+    ) {
+        let Some(group) = self.state.active_group().cloned() else {
+            self.state.status_message = "No active molecule to animate".into();
+            return;
+        };
+        let Some(wgpu_state) = frame.wgpu_render_state() else {
+            self.state.status_message = "Animation export requires wgpu backend".into();
+            return;
+        };
+
+        let vp = self.state.primary_viewport().clone();
+        let (dipole, vib_vecs_ref, _) = self.state.current_dipole_and_vib();
+        let vib_vecs: Option<Vec<[f64; 3]>> = vib_vecs_ref.map(|s| s.to_vec());
+        let mut scenes: Vec<RenderScene> = Vec::new();
+        if let Some(ref disps) = vib_vecs {
+            let Some(mol) = group.active() else {
+                return;
+            };
+            let steps = 16usize;
+            for k in 0..steps {
+                let phase = (k as f32 / steps as f32) * std::f32::consts::TAU;
+                let amp = phase.sin() * 0.45;
+                let mut sc = RenderScene::from_options(
+                    mol,
+                    &vp.options,
+                    dipole,
+                    Some((disps.as_slice(), amp)),
+                    Some(disps.as_slice()),
+                );
+                self.state.surface_ui.sync_and_apply_to_scene(&mut sc);
+                scenes.push(sc);
+            }
+        } else {
+            for frame_mol in &group.frames {
+                let mut sc = RenderScene::from_options(frame_mol, &vp.options, dipole, None, None);
+                self.state.surface_ui.sync_and_apply_to_scene(&mut sc);
+                scenes.push(sc);
+            }
+        }
+
+        if scenes.is_empty() {
+            return;
+        }
+        // Cap GIF/MP4 resolution cleanly for responsive encoding (max 1280x720)
+        let w = self.state.export_width.min(1280);
+        let h = self.state.export_height.min(720);
+
+        match fmt {
+            AnimationExportFormat::AnimatedGif => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("molecule_animation.gif")
+                    .add_filter("Animated GIF", &["gif"])
+                    .save_file()
+                {
+                    match export_animation_gif_with_device(
+                        &wgpu_state.device,
+                        &wgpu_state.queue,
+                        &scenes,
+                        &vp.camera,
+                        &vp.options,
+                        w,
+                        h,
+                        12,
+                        &path,
+                    ) {
+                        Ok(()) => {
+                            self.state.status_message = format!(
+                                "Exported {}-frame Animated GIF ({w}x{h}) to {}",
+                                scenes.len(),
+                                path.display()
+                            );
+                        }
+                        Err(e) => self.state.status_message = format!("GIF export failed: {e}"),
+                    }
+                }
+            }
+            AnimationExportFormat::PngSequence => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    match export_png_sequence_with_device(
+                        &wgpu_state.device,
+                        &wgpu_state.queue,
+                        &scenes,
+                        &vp.camera,
+                        &vp.options,
+                        w,
+                        h,
+                        self.state.export_transparent,
+                        &dir,
+                        "frame",
+                    ) {
+                        Ok(n) => {
+                            self.state.status_message =
+                                format!("Exported {n} PNG frames to {}", dir.display());
+                        }
+                        Err(e) => {
+                            self.state.status_message = format!("PNG sequence export failed: {e}")
+                        }
+                    }
+                }
+            }
+            AnimationExportFormat::Mp4Ffmpeg => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("molecule_animation.mp4")
+                    .add_filter("MP4 Video", &["mp4"])
+                    .save_file()
+                {
+                    match export_mp4_with_ffmpeg(
+                        &wgpu_state.device,
+                        &wgpu_state.queue,
+                        &scenes,
+                        &vp.camera,
+                        &vp.options,
+                        w,
+                        h,
+                        15,
+                        &path,
+                    ) {
+                        Ok(()) => {
+                            self.state.status_message = format!(
+                                "Exported {}-frame MP4 video to {}",
+                                scenes.len(),
+                                path.display()
+                            );
+                        }
+                        Err(e) => {
+                            self.state.status_message =
+                                format!("MP4 export (requires ffmpeg on PATH) failed: {e}")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1166,15 +1360,16 @@ impl WorkbenchFrameCtx<'_> {
             if wants_kb || self.state.palette_ui.open {
                 return;
             }
-            if i.key_pressed(egui::Key::F5) {
+            let km = self.state.prefs.keymap.clone();
+            if matches_hotkey(i, &km.run_calc) {
                 calc_setup_ui::quick_launch_active_setup(self.state);
             } else if ctrl && i.modifiers.alt && i.key_pressed(egui::Key::B) {
                 self.state.win_inspector_open = !self.state.win_inspector_open;
-            } else if ctrl && i.key_pressed(egui::Key::B) {
+            } else if matches_hotkey(i, &km.builder) {
                 self.state.win_builder_open = !self.state.win_builder_open;
-            } else if ctrl && i.modifiers.shift && i.key_pressed(egui::Key::J) {
+            } else if matches_hotkey(i, &km.spectra) {
                 self.state.win_spectra_open = !self.state.win_spectra_open;
-            } else if ctrl && i.modifiers.shift && i.key_pressed(egui::Key::A) {
+            } else if matches_hotkey(i, &km.atom_list) {
                 self.state.win_atom_list_open = !self.state.win_atom_list_open;
             } else if i.modifiers.alt && i.key_pressed(egui::Key::T) {
                 self.state.toggle_theme();
@@ -1198,13 +1393,13 @@ impl WorkbenchFrameCtx<'_> {
                 self.state.paste_as_new_group();
             } else if i.key_pressed(egui::Key::Delete) {
                 self.state.delete_selected_atoms();
-            } else if ctrl && i.key_pressed(egui::Key::G) {
+            } else if matches_hotkey(i, &km.calc_setup) {
                 self.state.win_calc_setup_open = !self.state.win_calc_setup_open;
-            } else if ctrl && i.key_pressed(egui::Key::L) {
+            } else if matches_hotkey(i, &km.log_viewer) {
                 self.state.win_log_viewer_open = !self.state.win_log_viewer_open;
-            } else if ctrl && i.key_pressed(egui::Key::J) {
+            } else if matches_hotkey(i, &km.job_manager) {
                 self.state.win_job_manager_open = !self.state.win_job_manager_open;
-            } else if ctrl && i.key_pressed(egui::Key::D) {
+            } else if matches_hotkey(i, &km.preferences) {
                 self.state.win_preferences_open = !self.state.win_preferences_open;
             } else if ctrl && i.key_pressed(egui::Key::I) {
                 self.export_png_with_frame(frame);
@@ -1339,6 +1534,22 @@ impl WorkbenchFrameCtx<'_> {
         }
         if self.state.animate_mode {
             self.state.anim_phase += ctx.input(|i| i.stable_dt).min(0.05) * 6.0;
+            ctx.request_repaint();
+        }
+        if self.state.spectra_ui.traj_playing {
+            let dt = ctx.input(|i| i.stable_dt).min(0.1);
+            let period = 1.0 / self.state.spectra_ui.traj_fps.max(1.0);
+            self.state.spectra_ui.traj_accum += dt;
+            if self.state.spectra_ui.traj_accum >= period {
+                self.state.spectra_ui.traj_accum %= period;
+                if let Some(group) = self.state.active_group_mut()
+                    && group.frames.len() > 1
+                {
+                    group.active_frame = (group.active_frame + 1) % group.frames.len();
+                } else {
+                    self.state.spectra_ui.traj_playing = false;
+                }
+            }
             ctx.request_repaint();
         }
 
@@ -1657,7 +1868,7 @@ impl eframe::App for WorkbenchApp {
                 }
             }
         }
-        let (open_flags, repaint_children, has_jobs) = {
+        let (open_flags, repaint_children, has_jobs, unified) = {
             let mut guard = self.shared_state.lock().unwrap_or_else(|e| e.into_inner());
             let before_sig = guard.shared_sync_sig();
             let mut fctx = WorkbenchFrameCtx {
@@ -1691,16 +1902,19 @@ impl eframe::App for WorkbenchApp {
                 flags,
                 before_sig != after_sig,
                 guard.job_manager.has_running_jobs(),
+                guard.prefs.workspace_layout.unified_single_window,
             )
         };
-        draw_separate_os_windows(
-            &ctx,
-            &self.shared_state,
-            &open_flags,
-            &self.win_ever_opened,
-            repaint_children,
-            has_jobs,
-        );
+        if !unified {
+            draw_separate_os_windows(
+                &ctx,
+                &self.shared_state,
+                &open_flags,
+                &self.win_ever_opened,
+                repaint_children,
+                has_jobs,
+            );
+        }
     }
 }
 
@@ -3119,4 +3333,48 @@ fn draw_inspector_panel(state: &mut WorkbenchState, ui: &mut Ui) {
     egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
         ui.monospace(preview);
     });
+}
+
+fn parse_hotkey_spec(spec: &str) -> Option<(bool, bool, bool, egui::Key)> {
+    let mut need_ctrl = false;
+    let mut need_shift = false;
+    let mut need_alt = false;
+    let mut key_tok: Option<&str> = None;
+    for part in spec.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        if part.eq_ignore_ascii_case("Ctrl") || part.eq_ignore_ascii_case("Cmd") {
+            need_ctrl = true;
+        } else if part.eq_ignore_ascii_case("Shift") {
+            need_shift = true;
+        } else if part.eq_ignore_ascii_case("Alt") {
+            need_alt = true;
+        } else {
+            key_tok = Some(part);
+        }
+    }
+    let key = egui::Key::from_name(key_tok?)?;
+    Some((need_ctrl, need_shift, need_alt, key))
+}
+
+fn matches_hotkey(i: &egui::InputState, spec: &str) -> bool {
+    let Some((need_ctrl, need_shift, need_alt, key)) = parse_hotkey_spec(spec) else {
+        return false;
+    };
+    let has_ctrl = i.modifiers.ctrl || i.modifiers.command;
+    has_ctrl == need_ctrl
+        && i.modifiers.shift == need_shift
+        && i.modifiers.alt == need_alt
+        && i.key_pressed(key)
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    #[test]
+    fn parses_custom_keymap_specs() {
+        assert_eq!(parse_hotkey_spec("F5"), Some((false, false, false, egui::Key::F5)));
+        assert_eq!(parse_hotkey_spec("Ctrl+G"), Some((true, false, false, egui::Key::G)));
+        assert_eq!(parse_hotkey_spec("Ctrl+Shift+A"), Some((true, true, false, egui::Key::A)));
+        assert_eq!(parse_hotkey_spec("Alt+T"), Some((false, false, true, egui::Key::T)));
+    }
 }

@@ -21,7 +21,7 @@ use crate::help_system::{HelpTopic, with_tip};
 use crate::icons::{Icon, icon_button, paint_icon, zed_icon_pill};
 use crate::spectra_ui::SpectraSubTab;
 use crate::zed_widgets::zed_breadcrumb;
-use crate::{DockTab, ToolMode, WorkbenchFrameCtx};
+use crate::{AnimationExportFormat, DockTab, ToolMode, WorkbenchFrameCtx};
 
 pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut WorkbenchFrameCtx<'_>) {
     let ctx = ui.ctx().clone();
@@ -157,6 +157,24 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                     app.state.export_width = 2560;
                     app.state.export_height = 1440;
                     app.export_png_with_frame(frame);
+                }
+                if icon_button(ui, Icon::ImageExport, "Save Image (2560x1440 TIFF)...", tint).clicked() {
+                    ui.close();
+                    app.state.export_width = 2560;
+                    app.state.export_height = 1440;
+                    app.export_tiff_with_frame(frame);
+                }
+                if icon_button(ui, Icon::ImageExport, "Export Animation (GIF)...", tint).clicked() {
+                    ui.close();
+                    app.export_animation_with_frame(frame, AnimationExportFormat::AnimatedGif);
+                }
+                if icon_button(ui, Icon::ImageExport, "Export PNG Frame Sequence...", tint).clicked() {
+                    ui.close();
+                    app.export_animation_with_frame(frame, AnimationExportFormat::PngSequence);
+                }
+                if icon_button(ui, Icon::ImageExport, "Export Video MP4 (via ffmpeg)...", tint).clicked() {
+                    ui.close();
+                    app.export_animation_with_frame(frame, AnimationExportFormat::Mp4Ffmpeg);
                 }
                 if icon_button(ui, Icon::ImageExport, "Save 4K PNG (3840x2160)...", tint).clicked() {
                     ui.close();
