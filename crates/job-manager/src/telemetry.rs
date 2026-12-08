@@ -494,13 +494,17 @@ pub fn append_telemetry_lines_to_log(output_path: &Path, lines: &[String]) {
 }
 
 fn hidden_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(program);
         cmd.creation_flags(0x0800_0000);
+        cmd
     }
-    cmd
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
 }
 
 fn probe_hardware_snapshot() -> HardwareSnapshot {
@@ -591,10 +595,10 @@ fn probe_linux_topology(snap: &mut HardwareSnapshot) {
                     snap.cpu_model = Some(v.to_string());
                 } else if k == "cpu cores" && physical_cores.is_none() {
                     physical_cores = v.parse::<u32>().ok();
-                } else if k == "cpu MHz" {
-                    if let Ok(mhz) = v.parse::<f64>() {
-                        snap.cpu_max_mhz = Some(snap.cpu_max_mhz.map_or(mhz, |p| p.max(mhz)));
-                    }
+                } else if k == "cpu MHz"
+                    && let Ok(mhz) = v.parse::<f64>()
+                {
+                    snap.cpu_max_mhz = Some(snap.cpu_max_mhz.map_or(mhz, |p| p.max(mhz)));
                 }
             }
         }
@@ -602,10 +606,9 @@ fn probe_linux_topology(snap: &mut HardwareSnapshot) {
     }
     if let Ok(khz_str) =
         std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        && let Ok(khz) = khz_str.trim().parse::<f64>()
     {
-        if let Ok(khz) = khz_str.trim().parse::<f64>() {
-            snap.cpu_max_mhz = Some(khz / 1000.0);
-        }
+        snap.cpu_max_mhz = Some(khz / 1000.0);
     }
     if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
         for line in meminfo.lines() {
@@ -770,10 +773,9 @@ fn sample_cpu_current_mhz(fallback_max: Option<f64>) -> Option<f64> {
     {
         if let Ok(khz_str) =
             std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+            && let Ok(khz) = khz_str.trim().parse::<f64>()
         {
-            if let Ok(khz) = khz_str.trim().parse::<f64>() {
-                return Some(khz / 1000.0);
-            }
+            return Some(khz / 1000.0);
         }
         fallback_max
     }
