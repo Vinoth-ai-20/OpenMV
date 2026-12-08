@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, RichText, Sense, Ui};
+use egui::{RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use molecular_renderer::{MoleculeRenderCallback, RenderScene};
 use molecular_visualization::DisplayOptions;
@@ -54,7 +54,7 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
             ui.add(
                 egui::Label::new(
                     RichText::new(&tpl.name)
-                        .color(Color32::from_rgb(165, 210, 255))
+                        .color(state.theme_tokens.text_accent)
                         .small(),
                 )
                 .truncate(),
@@ -62,8 +62,13 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
         });
     });
 
-    let width = ui.available_width().max(180.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 168.0), Sense::click_and_drag());
+    let width = ui.available_width().max(120.0);
+    let preview_h = if width >= 260.0 && ui.available_height() >= 250.0 {
+        220.0
+    } else {
+        172.0
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, preview_h), Sense::click_and_drag());
     with_tip(&resp, ui, HelpTopic::BuilderFragments, &mut state.help_ui);
 
     if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Secondary) {
@@ -105,10 +110,15 @@ pub fn draw_builder_fragment_preview(ui: &mut Ui, state: &mut WorkbenchState) {
             clip_params: [0.0, -0.5, -80.0, 5.0],
         },
     ));
-    ui.painter().text(
+    let hint = if rect.width() < 235.0 {
+        "Drag | Scroll | Dbl-click"
+    } else {
+        "Drag to rotate | Scroll to zoom | Dbl-click reset"
+    };
+    ui.painter().with_clip_rect(rect.shrink2(egui::vec2(4.0, 2.0))).text(
         rect.left_bottom() + egui::vec2(6.0, -4.0),
         egui::Align2::LEFT_BOTTOM,
-        "Drag to rotate · Scroll to zoom · Dbl-click reset",
+        hint,
         egui::FontId::proportional(9.5),
         state.theme_tokens.text_muted,
     );
@@ -180,97 +190,334 @@ pub fn draw_molecule_group_table(ui: &mut Ui, state: &mut WorkbenchState) {
 
 pub fn draw_view_file_panel(ui: &mut Ui, state: &mut WorkbenchState) {
     let tokens = state.theme_tokens.clone();
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-        crate::icons::paint_icon(ui.painter(), ir, crate::icons::Icon::LogFile, tokens.text_accent);
-        ui.heading("Log & Output Viewer");
-    });
-    if let Some(log) = &state.active_log {
-        let term_badge = if log.normal_termination {
-            ("Normal termination", tokens.status_success)
-        } else {
-            ("Incomplete / Warning", tokens.status_warning)
+
+    // Only auto-switch to Live Job Log once when a NEW running job ID starts,
+    // so the user can freely inspect `Input Deck` or `Opened File` while jobs run!
+    let active_running_id = state
+        .job_manager
+        .jobs
+        .iter()
+        .rev()
+        .find(|j| matches!(j.status, job_manager::JobStatus::Running | job_manager::JobStatus::Queued))
+        .map(|j| j.id);
+    if state.follow_running_job
+        && let Some(run_id) = active_running_id
+        && state.last_auto_followed_job_id != Some(run_id)
+    {
+        state.last_auto_followed_job_id = Some(run_id);
+        state.following_job_id = Some(run_id);
+        state.log_viewer_mode = crate::LogViewerMode::AutoFollowJob;
+    }
+
+    let bound_job = state
+        .following_job_id
+        .and_then(|id| state.job_manager.jobs.iter().find(|j| j.id == id))
+        .or_else(|| state.job_manager.jobs.last())
+        .cloned();
+
+    // Top Zed Controls Bar (No duplicate heading; OS window header already shows subtitle)
+    egui::Frame::new()
+        .fill(tokens.toolbar_bg)
+        .stroke(egui::Stroke::new(1.0, tokens.border_variant))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (mode, lbl) in [
+                    (crate::LogViewerMode::AutoFollowJob, "Live Job Log"),
+                    (crate::LogViewerMode::InputDeckPreview, "Input Deck"),
+                    (crate::LogViewerMode::OpenedFile, "Opened File"),
+                ] {
+                    if crate::zed_widgets::zed_pill(
+                        ui,
+                        &tokens,
+                        state.log_viewer_mode == mode,
+                        lbl,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        state.log_viewer_mode = mode;
+                        state.file_viewer_edit_mode = false;
+                    }
+                }
+                ui.separator();
+                ui.checkbox(&mut state.follow_running_job, "Follow Running Job")
+                    .on_hover_text("Automatically track any running or newly launched job live.");
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if state.log_viewer_mode != crate::LogViewerMode::AutoFollowJob {
+                        ui.toggle_value(&mut state.file_viewer_edit_mode, "Edit Text");
+                    }
+                    if crate::icons::icon_button(
+                        ui,
+                        crate::icons::Icon::FileSave,
+                        "Save Text...",
+                        tokens.text,
+                    )
+                    .clicked()
+                    {
+                        let save_body = match state.log_viewer_mode {
+                            crate::LogViewerMode::AutoFollowJob => bound_job
+                                .as_ref()
+                                .map(|j| {
+                                    if !matches!(
+                                        j.status,
+                                        job_manager::JobStatus::Running
+                                            | job_manager::JobStatus::Queued
+                                    ) && j.output_path.exists()
+                                    {
+                                        std::fs::read_to_string(&j.output_path)
+                                            .unwrap_or_else(|_| {
+                                                j.live_lines.iter().cloned().collect::<Vec<_>>().join("\n")
+                                            })
+                                    } else {
+                                        j.live_lines.iter().cloned().collect::<Vec<_>>().join("\n")
+                                    }
+                                })
+                                .unwrap_or_else(|| state.file_viewer_text.clone()),
+                            crate::LogViewerMode::InputDeckPreview => state
+                                .active_group()
+                                .map(|g| state.calc_setup_ui.spec.render_gjf(g))
+                                .unwrap_or_default(),
+                            crate::LogViewerMode::OpenedFile => state.file_viewer_text.clone(),
+                        };
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("openmv_output.log")
+                            .save_file()
+                            && std::fs::write(&path, save_body).is_ok()
+                        {
+                            state.status_message = format!("Saved {}", path.display());
+                        }
+                    }
+                });
+            });
+        });
+
+    ui.add_space(6.0);
+
+    // Status & Telemetry Strip
+    if state.log_viewer_mode == crate::LogViewerMode::AutoFollowJob
+        && let Some(job) = &bound_job
+    {
+        let (st_txt, st_col) = match job.status {
+            job_manager::JobStatus::Queued => ("Queued", tokens.text_muted),
+            job_manager::JobStatus::Running => ("Streaming Live", tokens.status_warning),
+            job_manager::JobStatus::Completed => ("Completed", tokens.status_success),
+            job_manager::JobStatus::Failed(c) => {
+                let _ = c;
+                ("Failed", tokens.status_error)
+            }
+            job_manager::JobStatus::Cancelled => ("Cancelled", tokens.status_warning),
         };
         ui.horizontal_wrapped(|ui| {
-            crate::zed_widgets::zed_status_dot(ui, &tokens, term_badge.1, term_badge.0);
+            crate::zed_widgets::zed_status_dot(ui, &tokens, st_col, st_txt);
             ui.label(
                 RichText::new(format!(
-                    "Opt steps: {} | Modes: {}",
-                    log.optimization_steps.len(),
-                    log.normal_modes.len()
+                    "#{} {} · {} ({}) · {:.1}s",
+                    job.id, job.name, job.engine_id, job.backend, job.elapsed_secs
                 ))
                 .small()
-                .color(tokens.text_muted),
+                .strong()
+                .color(tokens.text),
             );
-        });
-    }
-    if let Some(path) = state.last_opened_path.clone() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Source: {}", path.display())).small().color(tokens.text_muted));
-            if ui.small_button("Refresh").clicked() {
-                state.open_path(&path);
+            if let Some(e) = job.scf_energies_ha.last() {
+                ui.label(
+                    RichText::new(format!("· SCF = {e:.8} Ha"))
+                        .monospace()
+                        .small()
+                        .color(tokens.text_accent),
+                );
+            }
+            if let Some(opt_e) = job.opt_energies_ha.last() {
+                ui.label(
+                    RichText::new(format!("· Opt ({} steps) = {opt_e:.8} Ha", job.opt_energies_ha.len()))
+                        .monospace()
+                        .small()
+                        .color(tokens.status_success),
+                );
+            }
+            if !matches!(
+                job.status,
+                job_manager::JobStatus::Running | job_manager::JobStatus::Queued
+            ) && job.output_path.exists()
+                && ui.small_button("Load Full Output into Workspace").clicked()
+            {
+                state.open_path(&job.output_path);
             }
         });
-    }
-    if state.file_viewer_text.is_empty() && let Some(group) = state.active_group() {
-        state.file_viewer_text = state.calc_setup_ui.spec.render_gjf(group);
-    }
-    ui.horizontal_wrapped(|ui| {
-        if crate::icons::icon_button(ui, crate::icons::Icon::CalcSetup, "View .gjf Deck", tokens.text).clicked()
-            && let Some(group) = state.active_group()
-        {
-            state.file_viewer_text = state.calc_setup_ui.spec.render_gjf(group);
+    } else if state.log_viewer_mode == crate::LogViewerMode::OpenedFile {
+        if let Some(log) = &state.active_log {
+            let term_badge = if log.normal_termination {
+                ("Normal termination", tokens.status_success)
+            } else {
+                ("Incomplete / Warning", tokens.status_warning)
+            };
+            ui.horizontal_wrapped(|ui| {
+                crate::zed_widgets::zed_status_dot(ui, &tokens, term_badge.1, term_badge.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Opt steps: {} | Modes: {}",
+                        log.optimization_steps.len(),
+                        log.normal_modes.len()
+                    ))
+                    .small()
+                    .color(tokens.text_muted),
+                );
+            });
         }
-        if let Some(job) = state.job_manager.jobs.last()
-            && crate::icons::icon_button(ui, crate::icons::Icon::LogFile, "Tail Latest Job .log", tokens.text_accent).clicked()
-        {
-            if let Ok(txt) = std::fs::read_to_string(&job.output_path) {
-                state.file_viewer_text = txt;
-            } else if !job.log_tail.is_empty() {
-                state.file_viewer_text = job.log_tail.join("\n");
-            }
-        }
-        if crate::icons::icon_button(ui, crate::icons::Icon::FileSave, "Save Text...", tokens.text).clicked()
-            && let Some(path) = rfd::FileDialog::new().set_file_name("molecule.log").save_file()
-            && std::fs::write(&path, &state.file_viewer_text).is_ok()
-        {
-            state.status_message = format!("Saved {}", path.display());
-        }
-        ui.separator();
-        ui.toggle_value(&mut state.file_viewer_edit_mode, "Edit Text");
-    });
-    ui.separator();
-    if state.file_viewer_edit_mode {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut state.file_viewer_text)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(28),
-            );
-        });
-    } else {
-        let total_lines = state.ensure_viewer_line_ranges();
-        let row_h = 16.0_f32;
-        egui::ScrollArea::both().auto_shrink([false, false]).show_rows(
-            ui,
-            row_h,
-            total_lines,
-            |ui, row_range| {
-                for idx in row_range {
-                    let (start, end) = state.file_viewer_line_ranges[idx];
-                    let line = &state.file_viewer_text[start..end];
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(line)
-                                .monospace()
-                                .size(12.0)
-                                .color(tokens.text),
-                        )
-                        .extend(),
-                    );
+        if let Some(path) = state.last_opened_path.clone() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("File: {}", path.display()))
+                        .small()
+                        .color(tokens.text_muted),
+                );
+                if ui.small_button("Reload").clicked() {
+                    state.open_path(&path);
                 }
-            },
+            });
+        }
+    } else if let Some(group) = state.active_group() {
+        ui.label(
+            RichText::new(format!(
+                "Active Molecule Deck Preview: {} ({} atoms)",
+                group.name,
+                group.active().map(|m| m.atoms.len()).unwrap_or(0)
+            ))
+            .small()
+            .color(tokens.text_muted),
         );
     }
+
+    ui.add_space(4.0);
+
+    // Prepare display buffer cleanly without getting stuck on a stale starter `.gjf`.
+    let mut stick_bottom = false;
+    let is_streaming_job = state.log_viewer_mode == crate::LogViewerMode::AutoFollowJob
+        && bound_job.as_ref().is_some_and(|j| {
+            matches!(
+                j.status,
+                job_manager::JobStatus::Running | job_manager::JobStatus::Queued
+            )
+        });
+
+    if state.log_viewer_mode == crate::LogViewerMode::AutoFollowJob {
+        if let Some(job) = &bound_job {
+            if is_streaming_job {
+                stick_bottom = true;
+            } else if job.output_path.exists()
+                && state.last_opened_path.as_ref() == Some(&job.output_path)
+                && !state.file_viewer_text.is_empty()
+            {
+                // Show loaded completed disk log in `state.file_viewer_text`.
+            } else if job.output_path.exists()
+                && job.output_path.metadata().is_ok_and(|m| m.len() < 8_000_000)
+                && let Ok(disk_txt) = std::fs::read_to_string(&job.output_path)
+                && !disk_txt.trim().is_empty()
+            {
+                state.last_opened_path = Some(job.output_path.clone());
+                state.file_viewer_text = disk_txt;
+            }
+        } else if let Some(group) = state.active_group() {
+            state.file_viewer_text = state.calc_setup_ui.spec.render_gjf(group);
+        }
+    } else if state.log_viewer_mode == crate::LogViewerMode::InputDeckPreview
+        && let Some(group) = state.active_group()
+    {
+        state.file_viewer_text = state.calc_setup_ui.spec.render_gjf(group);
+    }
+
+    egui::Frame::new()
+        .fill(tokens.elevated_surface_bg)
+        .stroke(egui::Stroke::new(1.0, tokens.border_variant))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            if is_streaming_job
+                && let Some(job) = &bound_job
+            {
+                let total = job.live_lines.len().max(1);
+                let row_h = 16.0_f32;
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(stick_bottom)
+                    .show_rows(ui, row_h, total, |ui, row_range| {
+                        for idx in row_range {
+                            let line = job
+                                .live_lines
+                                .get(idx)
+                                .map(String::as_str)
+                                .unwrap_or("Waiting for engine output...");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(tokens.text),
+                                )
+                                .extend(),
+                            );
+                        }
+                    });
+            } else if state.log_viewer_mode == crate::LogViewerMode::AutoFollowJob
+                && let Some(job) = &bound_job
+                && (state.last_opened_path.as_ref() != Some(&job.output_path)
+                    || state.file_viewer_text.is_empty())
+            {
+                let total = job.live_lines.len().max(1);
+                let row_h = 16.0_f32;
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, total, |ui, row_range| {
+                        for idx in row_range {
+                            let line = job
+                                .live_lines
+                                .get(idx)
+                                .map(String::as_str)
+                                .unwrap_or("No log output recorded.");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(tokens.text),
+                                )
+                                .extend(),
+                            );
+                        }
+                    });
+            } else if state.file_viewer_edit_mode
+                && state.log_viewer_mode != crate::LogViewerMode::AutoFollowJob
+            {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.file_viewer_text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(28),
+                    );
+                });
+            } else {
+                let total_lines = state.ensure_viewer_line_ranges();
+                let row_h = 16.0_f32;
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, total_lines, |ui, row_range| {
+                        for idx in row_range {
+                            let (start, end) = state.file_viewer_line_ranges[idx];
+                            let line = &state.file_viewer_text[start..end];
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(tokens.text),
+                                )
+                                .extend(),
+                            );
+                        }
+                    });
+            }
+        });
 }

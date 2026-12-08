@@ -419,6 +419,118 @@ pub(crate) fn kubectl_delete_job(cli: &ClusterCliConfig, job_name: &str, namespa
     let _ = cmd.output();
 }
 
+/// Discovers a Pod name belonging to a Kubernetes Job via `kubectl get pods -l job-name=... -o json`.
+pub(crate) fn kubectl_find_job_pod(
+    cli: &ClusterCliConfig,
+    job_name: &str,
+    namespace: &str,
+) -> Result<String, JobError> {
+    let mut cmd = cli.kubectl.command();
+    cmd.arg("get")
+        .arg("pods")
+        .arg("-n")
+        .arg(namespace)
+        .arg("-l")
+        .arg(format!("job-name={job_name}"))
+        .arg("-o")
+        .arg("json");
+    let output = cmd.output().map_err(|e| JobError::ClusterCommand {
+        command: format!("{} get pods", cli.kubectl.program.display()),
+        details: e.to_string(),
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(JobError::ClusterCommand {
+            command: format!("{} get pods", cli.kubectl.program.display()),
+            details: if stderr.is_empty() { stdout } else { stderr },
+        });
+    }
+
+    let val: Value = serde_json::from_slice(&output.stdout).map_err(|e| JobError::ClusterCommand {
+        command: format!("{} get pods -o json", cli.kubectl.program.display()),
+        details: format!("invalid JSON from kubectl: {e}"),
+    })?;
+    val.get("items")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|pod| pod.get("metadata"))
+        .and_then(|meta| meta.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| JobError::ClusterCommand {
+            command: format!("{} get pods", cli.kubectl.program.display()),
+            details: format!("no pods found for job-name={job_name} in namespace {namespace}"),
+        })
+}
+
+/// Copies a single remote file from a Kubernetes pod `/work/<filename>` into `work_dir/<filename>`
+/// using a relative local filename from `current_dir(work_dir)` to avoid Windows `C:` drive-prefix parsing issues.
+pub(crate) fn kubectl_copy_from_pod(
+    cli: &ClusterCliConfig,
+    namespace: &str,
+    pod_name: &str,
+    remote_path: &str,
+    work_dir: &Path,
+    local_filename: &str,
+) -> Result<PathBuf, JobError> {
+    fs::create_dir_all(work_dir)?;
+    let mut cmd = cli.kubectl.command();
+    cmd.arg("cp")
+        .arg(format!("{namespace}/{pod_name}:{remote_path}"))
+        .arg(local_filename)
+        .current_dir(work_dir);
+
+    let output = cmd.output().map_err(|e| JobError::ClusterCommand {
+        command: format!("{} cp", cli.kubectl.program.display()),
+        details: e.to_string(),
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(JobError::ClusterCommand {
+            command: format!("{} cp", cli.kubectl.program.display()),
+            details: if stderr.is_empty() { stdout } else { stderr },
+        });
+    }
+    let dest = work_dir.join(local_filename);
+    if !dest.exists() {
+        return Err(JobError::ClusterCommand {
+            command: format!("{} cp", cli.kubectl.program.display()),
+            details: format!("copied file missing locally: {}", dest.display()),
+        });
+    }
+    Ok(dest)
+}
+
+/// Pulls primary output/checkpoint/cube artifacts for a Kubernetes job pod into `work_dir`.
+pub(crate) fn kubectl_pull_job_artifacts(
+    cli: &ClusterCliConfig,
+    k8s_job_name: &str,
+    namespace: &str,
+    work_dir: &Path,
+    candidate_filenames: &[String],
+) -> Result<Vec<PathBuf>, JobError> {
+    let pod_name = kubectl_find_job_pod(cli, k8s_job_name, namespace)?;
+    let mut copied = Vec::new();
+    let mut last_err: Option<JobError> = None;
+    for filename in candidate_filenames {
+        let remote = format!("/work/{filename}");
+        match kubectl_copy_from_pod(cli, namespace, &pod_name, &remote, work_dir, filename) {
+            Ok(local) => copied.push(local),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if copied.is_empty() {
+        return Err(last_err.unwrap_or_else(|| JobError::ClusterCommand {
+            command: format!("{} cp", cli.kubectl.program.display()),
+            details: "no cluster artifacts could be copied from pod /work directory".into(),
+        }));
+    }
+    Ok(copied)
+}
+
 pub(crate) fn slurm_cancel_job(cli: &ClusterCliConfig, slurm_job_id: &str) {
     let mut cmd = cli.scancel.command();
     cmd.arg(slurm_job_id);

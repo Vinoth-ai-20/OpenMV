@@ -6,7 +6,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec3, Vec4};
 use molecule_core::Element;
 use molecule_model::{AtomId, BondOrder, Molecule, OniomLayer};
-use molecular_visualization::{DisplayOptions, resolve_atom_color};
+use molecular_visualization::{
+    ColorScheme, DisplayOptions, diverging_charge_color, resolve_atom_color,
+    resolve_molecule_charge_profile,
+};
 use preferences::DisplayStyle;
 use volumetric_data::{ContourSegment, IsosurfaceMesh};
 
@@ -176,8 +179,18 @@ impl RenderScene {
         let mut atom_visible_flags = Vec::with_capacity(mol.atoms.len());
         let mut atom_styles = Vec::with_capacity(mol.atoms.len());
 
+        let charge_profile = if let ColorScheme::PartialCharge(model) = opts.color_scheme {
+            Some(resolve_molecule_charge_profile(mol, model, opts.charge_color_range))
+        } else {
+            None
+        };
+
         for (i, atom) in mol.atoms.iter().enumerate() {
-            let mut color = resolve_atom_color(atom, opts.color_scheme, opts.charge_color_range);
+            let mut color = if let Some(ref prof) = charge_profile {
+                diverging_charge_color(prof.charges[i], prof.scale_range)
+            } else {
+                resolve_atom_color(atom, opts.color_scheme, opts.charge_color_range)
+            };
             if mol.selection.contains(i) {
                 color = [
                     (color[0] * 0.45 + 0.55).min(1.0),

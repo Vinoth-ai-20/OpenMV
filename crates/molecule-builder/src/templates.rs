@@ -587,19 +587,245 @@ pub fn built_in_templates() -> Vec<FragmentTemplate> {
         attach_atom: 0,
         attach_direction: [-1.0, 0.0, 0.0],
     });
-    for (id, name, elems) in [
-        ("bio_da", "DeoxyAdenosine Base (DA)", &[Element::N, Element::C, Element::N, Element::C, Element::C, Element::C][..]),
-        ("bio_dc", "DeoxyCytidine Base (DC)", &[Element::N, Element::C, Element::N, Element::C, Element::C, Element::C][..]),
-        ("bio_dg", "DeoxyGuanosine Base (DG)", &[Element::N, Element::C, Element::N, Element::C, Element::C, Element::C][..]),
-        ("bio_dt", "DeoxyThymidine Base (DT)", &[Element::N, Element::C, Element::N, Element::C, Element::C, Element::C][..]),
-        ("bio_ru", "Uridine Base (RU)", &[Element::N, Element::C, Element::N, Element::C, Element::C, Element::C][..]),
-    ] {
-        let mut ring = regular_polygon_ring(id, name, elems, 1.37, true);
-        ring.category = FragmentCategory::Biological;
-        out.push(ring);
-    }
+    out.push(purine_nucleobase("bio_da", "DeoxyAdenosine Base (DA)", false));
+    out.push(purine_nucleobase("bio_dg", "DeoxyGuanosine Base (DG)", true));
+    out.push(cytosine_nucleobase());
+    out.push(uracil_or_thymine_nucleobase("bio_dt", "DeoxyThymidine Base (DT)", true));
+    out.push(uracil_or_thymine_nucleobase("bio_ru", "Uridine Base (RU)", false));
 
     out
+}
+
+fn purine_nucleobase(id: &'static str, name: &str, is_guanine: bool) -> FragmentTemplate {
+    // Standard planar bicyclic Purine scaffold (IUPAC N1,C2,N3,C4,C5,C6,N7,C8,N9).
+    let mut atoms = vec![
+        (Element::N, [-2.35, 0.68, 0.0]),  // 0: N1
+        (Element::C, [-2.35, -0.68, 0.0]), // 1: C2
+        (Element::N, [-1.18, -1.36, 0.0]), // 2: N3
+        (Element::C, [0.00, -0.70, 0.0]),  // 3: C4
+        (Element::C, [0.00, 0.70, 0.0]),   // 4: C5
+        (Element::C, [-1.18, 1.36, 0.0]),  // 5: C6
+        (Element::N, [1.30, 1.12, 0.0]),   // 6: N7
+        (Element::C, [2.10, 0.00, 0.0]),   // 7: C8
+        (Element::N, [1.30, -1.12, 0.0]),  // 8: N9 (glycosidic attachment site)
+    ];
+
+    let mut bonds = vec![
+        (2, 3, BondOrder::Single),
+        (3, 4, BondOrder::Double),
+        (4, 5, BondOrder::Single),
+        (4, 6, BondOrder::Single),
+        (6, 7, BondOrder::Double),
+        (7, 8, BondOrder::Single),
+        (8, 3, BondOrder::Single),
+    ];
+
+    if is_guanine {
+        // Guanine (C5H5N5O): keto O6 on C6, N1-H, amino -NH2 on C2.
+        bonds.push((5, 0, BondOrder::Single));
+        bonds.push((0, 1, BondOrder::Single));
+        bonds.push((1, 2, BondOrder::Double));
+
+        let o6 = atoms.len();
+        atoms.push((Element::O, [-1.18, 2.58, 0.0]));
+        bonds.push((5, o6, BondOrder::Double));
+
+        let h1 = atoms.len();
+        atoms.push((Element::H, [-3.22, 1.19, 0.0]));
+        bonds.push((0, h1, BondOrder::Single));
+
+        let n2 = atoms.len();
+        atoms.push((Element::N, [-3.51, -1.35, 0.0]));
+        bonds.push((1, n2, BondOrder::Single));
+        let h2a = atoms.len();
+        atoms.push((Element::H, [-4.38, -0.85, 0.0]));
+        bonds.push((n2, h2a, BondOrder::Single));
+        let h2b = atoms.len();
+        atoms.push((Element::H, [-3.51, -2.36, 0.0]));
+        bonds.push((n2, h2b, BondOrder::Single));
+    } else {
+        // Adenine (C5H5N5): amino -NH2 on C6, H2 on C2.
+        bonds.push((5, 0, BondOrder::Double));
+        bonds.push((0, 1, BondOrder::Single));
+        bonds.push((1, 2, BondOrder::Double));
+
+        let h2 = atoms.len();
+        atoms.push((Element::H, [-3.29, -1.23, 0.0]));
+        bonds.push((1, h2, BondOrder::Single));
+
+        let n6 = atoms.len();
+        atoms.push((Element::N, [-1.18, 2.70, 0.0]));
+        bonds.push((5, n6, BondOrder::Single));
+        let h6a = atoms.len();
+        atoms.push((Element::H, [-2.05, 3.21, 0.0]));
+        bonds.push((n6, h6a, BondOrder::Single));
+        let h6b = atoms.len();
+        atoms.push((Element::H, [-0.31, 3.21, 0.0]));
+        bonds.push((n6, h6b, BondOrder::Single));
+    }
+
+    // Shared C8-H and glycosidic N9-H
+    let h8 = atoms.len();
+    atoms.push((Element::H, [3.19, 0.00, 0.0]));
+    bonds.push((7, h8, BondOrder::Single));
+
+    let h9 = atoms.len();
+    atoms.push((Element::H, [1.80, -2.00, 0.0]));
+    bonds.push((8, h9, BondOrder::Single));
+
+    FragmentTemplate {
+        id,
+        name: name.into(),
+        category: FragmentCategory::Biological,
+        atoms,
+        bonds,
+        attach_atom: 8,
+        attach_direction: [0.50, -0.866, 0.0],
+    }
+}
+
+fn pyrimidine_ring_coords() -> [(Element, [f64; 3]); 6] {
+    let r = 1.37;
+    let c30 = std::f64::consts::FRAC_PI_6.cos();
+    let s30 = 0.5;
+    [
+        (Element::N, [0.0, -r, 0.0]),          // 0: N1 (glycosidic)
+        (Element::C, [-r * c30, -r * s30, 0.0]), // 1: C2
+        (Element::N, [-r * c30, r * s30, 0.0]),  // 2: N3
+        (Element::C, [0.0, r, 0.0]),           // 3: C4
+        (Element::C, [r * c30, r * s30, 0.0]),   // 4: C5
+        (Element::C, [r * c30, -r * s30, 0.0]),  // 5: C6
+    ]
+}
+
+fn cytosine_nucleobase() -> FragmentTemplate {
+    let mut atoms = pyrimidine_ring_coords().to_vec();
+    let mut bonds = vec![
+        (0, 1, BondOrder::Single),
+        (1, 2, BondOrder::Single),
+        (2, 3, BondOrder::Double),
+        (3, 4, BondOrder::Single),
+        (4, 5, BondOrder::Double),
+        (5, 0, BondOrder::Single),
+    ];
+
+    let c30 = std::f64::consts::FRAC_PI_6.cos();
+    let s30 = 0.5;
+
+    // C2=O2, C4-NH2, N1-H, C5-H, C6-H (C4H5N3O)
+    let o2 = atoms.len();
+    atoms.push((Element::O, [-(1.37 + 1.22) * c30, -(1.37 + 1.22) * s30, 0.0]));
+    bonds.push((1, o2, BondOrder::Double));
+
+    let n4 = atoms.len();
+    atoms.push((Element::N, [0.0, 1.37 + 1.34, 0.0]));
+    bonds.push((3, n4, BondOrder::Single));
+    let h4a = atoms.len();
+    atoms.push((Element::H, [-0.87, 1.37 + 1.85, 0.0]));
+    bonds.push((n4, h4a, BondOrder::Single));
+    let h4b = atoms.len();
+    atoms.push((Element::H, [0.87, 1.37 + 1.85, 0.0]));
+    bonds.push((n4, h4b, BondOrder::Single));
+
+    let h1 = atoms.len();
+    atoms.push((Element::H, [0.0, -(1.37 + 1.01), 0.0]));
+    bonds.push((0, h1, BondOrder::Single));
+    let h5 = atoms.len();
+    atoms.push((Element::H, [(1.37 + 1.09) * c30, (1.37 + 1.09) * s30, 0.0]));
+    bonds.push((4, h5, BondOrder::Single));
+    let h6 = atoms.len();
+    atoms.push((Element::H, [(1.37 + 1.09) * c30, -(1.37 + 1.09) * s30, 0.0]));
+    bonds.push((5, h6, BondOrder::Single));
+
+    FragmentTemplate {
+        id: "bio_dc",
+        name: "DeoxyCytidine Base (DC)".into(),
+        category: FragmentCategory::Biological,
+        atoms,
+        bonds,
+        attach_atom: 0,
+        attach_direction: [0.0, -1.0, 0.0],
+    }
+}
+
+fn uracil_or_thymine_nucleobase(
+    id: &'static str,
+    name: &str,
+    has_methyl_c5: bool,
+) -> FragmentTemplate {
+    let mut atoms = pyrimidine_ring_coords().to_vec();
+    let mut bonds = vec![
+        (0, 1, BondOrder::Single),
+        (1, 2, BondOrder::Single),
+        (2, 3, BondOrder::Single),
+        (3, 4, BondOrder::Single),
+        (4, 5, BondOrder::Double),
+        (5, 0, BondOrder::Single),
+    ];
+
+    let c30 = std::f64::consts::FRAC_PI_6.cos();
+    let s30 = 0.5;
+
+    // C2=O2, C4=O4, N1-H, N3-H, C6-H
+    let o2 = atoms.len();
+    atoms.push((Element::O, [-(1.37 + 1.22) * c30, -(1.37 + 1.22) * s30, 0.0]));
+    bonds.push((1, o2, BondOrder::Double));
+
+    let o4 = atoms.len();
+    atoms.push((Element::O, [0.0, 1.37 + 1.22, 0.0]));
+    bonds.push((3, o4, BondOrder::Double));
+
+    let h1 = atoms.len();
+    atoms.push((Element::H, [0.0, -(1.37 + 1.01), 0.0]));
+    bonds.push((0, h1, BondOrder::Single));
+
+    let h3 = atoms.len();
+    atoms.push((Element::H, [-(1.37 + 1.01) * c30, (1.37 + 1.01) * s30, 0.0]));
+    bonds.push((2, h3, BondOrder::Single));
+
+    let h6 = atoms.len();
+    atoms.push((Element::H, [(1.37 + 1.09) * c30, -(1.37 + 1.09) * s30, 0.0]));
+    bonds.push((5, h6, BondOrder::Single));
+
+    if has_methyl_c5 {
+        // Thymine C5-CH3 (C5H6N2O2)
+        let mc = [(1.37 + 1.50) * c30, (1.37 + 1.50) * s30, 0.0];
+        let c7 = atoms.len();
+        atoms.push((Element::C, mc));
+        bonds.push((4, c7, BondOrder::Single));
+
+        let dir = DVec3::new(c30, s30, 0.0).normalize();
+        let in_plane_perp = DVec3::new(-s30, c30, 0.0).normalize();
+        for &(c_ax, c_ip, c_oop) in &[
+            (0.333_f64, 0.943_f64, 0.0_f64),
+            (0.333, -0.471, 0.816),
+            (0.333, -0.471, -0.816),
+        ] {
+            let offset =
+                (dir * c_ax + in_plane_perp * c_ip + DVec3::Z * c_oop).normalize() * 1.09;
+            let h_m = atoms.len();
+            atoms.push((
+                Element::H,
+                [mc[0] + offset.x, mc[1] + offset.y, mc[2] + offset.z],
+            ));
+            bonds.push((c7, h_m, BondOrder::Single));
+        }
+    } else {
+        // Uracil C5-H (C4H4N2O2)
+        let h5 = atoms.len();
+        atoms.push((Element::H, [(1.37 + 1.09) * c30, (1.37 + 1.09) * s30, 0.0]));
+        bonds.push((4, h5, BondOrder::Single));
+    }
+
+    FragmentTemplate {
+        id,
+        name: name.into(),
+        category: FragmentCategory::Biological,
+        atoms,
+        bonds,
+        attach_atom: 0,
+        attach_direction: [0.0, -1.0, 0.0],
+    }
 }
 
 fn amino_acid_with_sidechain(

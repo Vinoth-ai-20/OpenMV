@@ -508,7 +508,7 @@ impl HelpTopic {
                 title: "Isotopologue Vibrational Analysis (.fchk Hessian)",
                 shortcut: "Results -> Isotopologues (Hessian)",
                 brief: "Edit per-atom isotopic masses (e.g. H -> D) and diagonalize the `.fchk` Cartesian Force Constants with Eckart projection.",
-                details: "Strictly algebraic normal-mode diagonalization on an imported Gaussian Hessian—no external quantum chemistry recomputation required!",
+                details: "Strictly algebraic normal-mode diagonalization on an imported Gaussian Hessian; no external quantum chemistry recomputation required!",
                 steps: &[
                     "Open a `.fchk` file with `Cartesian Force Constants` (e.g., `Sample Files/methanols0.fchk`).",
                     "Open Results -> Isotopologues, click `Perdeuterate (All H -> D)` or edit specific atom masses.",

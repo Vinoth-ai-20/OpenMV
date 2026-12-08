@@ -7,6 +7,7 @@ use molecule_builder::{FragmentCategory, FragmentTemplate};
 use molecule_model::BondOrder;
 
 use crate::help_system::{HelpTopic, HelpUiState, with_tip};
+use crate::theme::ZedTokens;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodicSelection {
@@ -231,13 +232,14 @@ pub fn build_element_geometry_template(
     }
 }
 
-/// Renders only the fixed 18-column Periodic Table (`H..Lr`, `X`, `Bq`) with zero scrollbars.
+/// Renders the responsive 18-column Periodic Table (`H..Lr`, `X`, `Bq`) scaled to `ui.available_width()`.
 /// Returns `Some(FragmentTemplate)` when the user clicks an element tile.
 pub fn draw_periodic_table_grid(
     ui: &mut Ui,
     selection: &mut PeriodicSelection,
     coord: &mut CoordinationKind,
     help: &mut HelpUiState,
+    tokens: &ZedTokens,
 ) -> Option<FragmentTemplate> {
     let mut picked: Option<FragmentTemplate> = None;
 
@@ -391,20 +393,28 @@ pub fn draw_periodic_table_grid(
         ],
     ];
 
-    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+    let spacing = 2.0_f32;
+    let avail = ui.available_width().max(380.0);
+    let cell_w = ((avail - 17.0 * spacing) / 18.0).clamp(20.0, 50.0);
+    let cell_h = (cell_w * 0.64).clamp(19.0, 31.0);
+    let cell_size = egui::vec2(cell_w, cell_h);
+
+    ui.spacing_mut().item_spacing = egui::vec2(spacing, spacing);
     egui::Grid::new("periodic_table_main_grid")
-        .spacing([2.0, 2.0])
+        .spacing([spacing, spacing])
+        .min_col_width(cell_w)
         .show(ui, |ui| {
             for row in MAIN_ROWS {
                 for cell in row {
-                    draw_cell(ui, cell, selection, coord, &mut picked, help);
+                    draw_cell(ui, cell, cell_size, selection, coord, &mut picked, help, tokens);
                 }
                 ui.end_row();
             }
         });
-    ui.add_space(6.0);
+    ui.add_space(5.0);
     egui::Grid::new("periodic_table_fblock_grid")
-        .spacing([2.0, 2.0])
+        .spacing([spacing, spacing])
+        .min_col_width(cell_w)
         .show(ui, |ui| {
             // Lanthanides (Ce=58..=Lu=71) & Actinides (Th=90..=Lr=103)
             for start_z in [58_u8, 90_u8] {
@@ -414,7 +424,7 @@ pub fn draw_periodic_table_grid(
                     } else {
                         None
                     };
-                    draw_cell(ui, cell, selection, coord, &mut picked, help);
+                    draw_cell(ui, cell, cell_size, selection, coord, &mut picked, help, tokens);
                 }
                 ui.end_row();
             }
@@ -429,6 +439,7 @@ pub fn draw_periodic_coord_cards(
     selection: &mut PeriodicSelection,
     coord: &mut CoordinationKind,
     help: &mut HelpUiState,
+    tokens: &ZedTokens,
 ) -> Option<FragmentTemplate> {
     let mut picked: Option<FragmentTemplate> = None;
     let (sym, full_name) = match *selection {
@@ -439,34 +450,42 @@ pub fn draw_periodic_coord_cards(
             (el.symbol(), el.name())
         }
     };
-    ui.label(RichText::new(format!("Select {full_name} Fragment:")).strong().small());
+    ui.label(
+        RichText::new(format!("Select {full_name} Fragment:"))
+            .strong()
+            .small()
+            .color(tokens.text),
+    );
     let coords = available_coordinations(*selection);
     if !coords.contains(coord) {
         *coord = coords[0];
     }
+    let min_card_w = if ui.available_width() < 320.0 { 58.0 } else { 68.0 };
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
         for c in coords {
             let active = *coord == c;
             let fill = if active {
-                Color32::from_rgb(44, 96, 168)
+                tokens.border_selected
             } else {
-                Color32::from_rgb(45, 50, 60)
+                tokens.element_bg
             };
             let stroke = if active {
-                egui::Stroke::new(1.5, Color32::from_rgb(116, 173, 232))
+                egui::Stroke::new(1.5, tokens.border_focused)
             } else {
-                egui::Stroke::new(1.0, Color32::from_rgb(72, 78, 92))
+                egui::Stroke::new(1.0, tokens.border_variant)
             };
+            let fg = if active { tokens.text } else { tokens.text_muted };
             let btn = egui::Button::new(
                 RichText::new(c.short_label(sym))
                     .small()
-                    .color(Color32::WHITE),
+                    .strong()
+                    .color(fg),
             )
             .fill(fill)
             .stroke(stroke)
             .corner_radius(egui::CornerRadius::same(4))
-            .min_size(egui::vec2(66.0, 40.0));
+            .min_size(egui::vec2(min_card_w, 40.0));
             let r = ui.add(btn);
             with_tip(&r, ui, HelpTopic::BuilderFragments, help);
             if r.clicked() {
@@ -484,22 +503,25 @@ pub fn draw_periodic_table_selector(
     selection: &mut PeriodicSelection,
     coord: &mut CoordinationKind,
     help: &mut HelpUiState,
+    tokens: &ZedTokens,
 ) -> Option<FragmentTemplate> {
-    let p1 = draw_periodic_table_grid(ui, selection, coord, help);
+    let p1 = draw_periodic_table_grid(ui, selection, coord, help, tokens);
     ui.add_space(4.0);
-    let p2 = draw_periodic_coord_cards(ui, selection, coord, help);
+    let p2 = draw_periodic_coord_cards(ui, selection, coord, help, tokens);
     p2.or(p1)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_cell(
     ui: &mut Ui,
     cell: Option<PeriodicSelection>,
+    cell_size: egui::Vec2,
     selection: &mut PeriodicSelection,
     coord: &mut CoordinationKind,
     picked: &mut Option<FragmentTemplate>,
     help: &mut HelpUiState,
+    tokens: &ZedTokens,
 ) {
-    let cell_size = egui::vec2(38.0, 24.0);
     let Some(item) = cell else {
         ui.allocate_exact_size(cell_size, egui::Sense::hover());
         return;
@@ -514,7 +536,7 @@ fn draw_cell(
     };
     let active = *selection == item;
     let fill = if active {
-        Color32::from_rgb(48, 118, 210)
+        tokens.border_selected
     } else {
         Color32::from_rgb(
             (u16::from(rgb[0]) / 4 + 38) as u8,
@@ -523,15 +545,27 @@ fn draw_cell(
         )
     };
     let stroke = if active {
-        egui::Stroke::new(1.5, Color32::from_rgb(130, 190, 255))
+        egui::Stroke::new(1.5, tokens.border_focused)
     } else {
         egui::Stroke::new(1.0, Color32::from_rgb(70, 76, 88))
     };
-    let btn = egui::Button::new(RichText::new(sym).small().strong().color(Color32::WHITE))
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(egui::CornerRadius::same(3))
-        .min_size(cell_size);
+    let font_sz = if cell_size.x >= 40.0 {
+        11.5
+    } else if cell_size.x >= 30.0 {
+        10.5
+    } else {
+        9.0
+    };
+    let btn = egui::Button::new(
+        RichText::new(sym)
+            .size(font_sz)
+            .strong()
+            .color(Color32::WHITE),
+    )
+    .fill(fill)
+    .stroke(stroke)
+    .corner_radius(egui::CornerRadius::same(3))
+    .min_size(cell_size);
     let r = ui.add(btn);
     let _ = help;
     let r = r.on_hover_ui(|ui| match item {
@@ -545,7 +579,7 @@ fn draw_cell(
         }
         PeriodicSelection::Element(z) => {
             let data = Element::from_atomic_number(z).unwrap_or(Element::C).data();
-            ui.strong(format!("{} — {} ({})", data.atomic_number, data.name, data.symbol));
+            ui.strong(format!("{} - {} ({})", data.atomic_number, data.name, data.symbol));
             ui.label(
                 RichText::new(format!(
                     "Mass: {:.4} u  |  Valence: {}",

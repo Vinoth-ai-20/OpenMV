@@ -122,6 +122,8 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
         SetCoord(usize, usize, f64),
         SetFreeze(usize, bool),
         CycleOniom(usize),
+        AssignSelectedOniom(Option<OniomLayer>),
+        AutoPartitionOniom,
         CycleFragment(usize),
         AssignSelectedFragment(Option<u16>),
         AutoPartitionFragments,
@@ -157,6 +159,25 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
                 }
                 if ui.small_button("Clear Frags").clicked() {
                     pending_op = Some(AtomListOp::AssignSelectedFragment(None));
+                }
+            }
+            ui.separator();
+            ui.label("ONIOM:");
+            if ui.small_button("Auto Core H/L").clicked() {
+                pending_op = Some(AtomListOp::AutoPartitionOniom);
+            }
+            if !mol_orig.selection.atoms.is_empty() {
+                if ui.small_button("Sel -> High").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedOniom(Some(OniomLayer::High)));
+                }
+                if ui.small_button("Sel -> Med").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedOniom(Some(OniomLayer::Medium)));
+                }
+                if ui.small_button("Sel -> Low").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedOniom(Some(OniomLayer::Low)));
+                }
+                if ui.small_button("Clear ONIOM").clicked() {
+                    pending_op = Some(AtomListOp::AssignSelectedOniom(None));
                 }
             }
         });
@@ -267,6 +288,53 @@ pub fn draw_atom_list_editor(ui: &mut Ui, state: &mut WorkbenchState) {
                         Some(OniomLayer::Low) => None,
                     };
                     commit_molecule_edit(state, "Cycle ONIOM Layer", next);
+                }
+            }
+            AtomListOp::AssignSelectedOniom(layer) => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
+                    for idx in sel {
+                        if let Some(a) = next.atoms.get_mut(idx) {
+                            a.oniom_layer = layer;
+                        }
+                    }
+                    let msg = match layer {
+                        Some(OniomLayer::High) => "Assigned Selection to ONIOM High Layer",
+                        Some(OniomLayer::Medium) => "Assigned Selection to ONIOM Medium Layer",
+                        Some(OniomLayer::Low) => "Assigned Selection to ONIOM Low Layer",
+                        None => "Cleared Selection ONIOM Layers",
+                    };
+                    commit_molecule_edit(state, msg, next);
+                }
+            }
+            AtomListOp::AutoPartitionOniom => {
+                if let Some(mut next) = state.active_molecule().cloned() && !next.atoms.is_empty() {
+                    let c = next.centroid();
+                    let mut dists: Vec<(usize, f64)> = next
+                        .atoms
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            let dx = a.position[0] - c[0];
+                            let dy = a.position[1] - c[1];
+                            let dz = a.position[2] - c[2];
+                            (i, (dx * dx + dy * dy + dz * dz).sqrt())
+                        })
+                        .collect();
+                    dists.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    let n = dists.len();
+                    let hi_cut = (n / 3).max(1);
+                    let med_cut = ((n * 2) / 3).max(hi_cut);
+                    for (rank, (idx, _)) in dists.into_iter().enumerate() {
+                        next.atoms[idx].oniom_layer = if rank < hi_cut {
+                            Some(OniomLayer::High)
+                        } else if rank < med_cut {
+                            Some(OniomLayer::Medium)
+                        } else {
+                            Some(OniomLayer::Low)
+                        };
+                    }
+                    commit_molecule_edit(state, "Auto-Partitioned Core H / Mid M / Outer L ONIOM", next);
                 }
             }
             AtomListOp::CycleFragment(idx) => {

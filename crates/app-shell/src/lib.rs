@@ -30,20 +30,23 @@ use editors::{EditorUiState, draw_structure_editors};
 use egui::{Color32, Frame, Margin, RichText, Sense, Stroke, Ui};
 use egui_dock::{DockArea, DockState, TabViewer};
 use external_engine_adapter::{
-    ComputationalEngine, EngineDiscoveryReport, EngineStatus, GaussianEngine, OpenQcEngine,
-    OrcaEngine, auto_detect_engines, run_formchk,
+    ComputationalEngine, CubegenKind, CubegenQuality, EngineDiscoveryReport, EngineStatus,
+    GaussianEngine, OpenQcEngine, OrcaEngine, auto_detect_engines, run_formchk, run_openqc_cube,
 };
 use gaussian_io::{Link0Directives, load_gjf_file, write_gjf};
-use gaussian_output_parser::{FchkData, GaussianLogData, parse_fchk_file, parse_log_file};
+use gaussian_output_parser::{
+    FchkData, GaussianLogData, parse_esp_file, parse_fchk_file, parse_log_file,
+};
 use glam::{Quat, Vec3};
 use graph_3d_ui::{Graph3DUiState, draw_3d_results_graph};
 use help_system::{HelpTopic, HelpUiState, draw_help_tutorial_panel, render_sticky_tooltip, with_tip};
-use icons::{Icon, icon_button, paint_icon, zed_icon_pill};
+use icons::{Icon, paint_icon, zed_icon_pill};
 use image_export::{
     export_animation_gif_with_device, export_mp4_with_ffmpeg, export_png_sequence_with_device,
     render_scene_rgba_with_device, save_rgba_png, save_rgba_tiff,
 };
-use job_manager::JobManager;
+use job_manager::{JobManager, JobStatus};
+use molecular_orbitals::{NativeCubeKind, NativeCubeQuality, generate_cube_from_fchk};
 use jobs_ui::{JobsUiState, draw_current_jobs_and_prefs};
 use mo_editor_ui::{MoEditorUiState, draw_mo_editor};
 use periodic_table_ui::{CoordinationKind, PeriodicSelection};
@@ -53,7 +56,8 @@ use molecular_geometry::{
 };
 use molecular_renderer::{ArcballCamera, MoleculeRenderCallback, MoleculeRendererResources, RenderScene};
 use molecular_visualization::{
-    AtomLabelMode, ColorScheme, DisplayOptions, diverging_charge_color, format_atom_label,
+    AtomLabelMode, ColorScheme, DisplayOptions, contrast_label_palette, diverging_charge_color,
+    format_atom_label, resolve_atom_color, resolve_molecule_charge_profile,
 };
 use molecule_builder::{
     FragmentCategory, FragmentTemplate, add_valence_hydrogens, built_in_templates, invert_atoms,
@@ -62,7 +66,7 @@ use molecule_builder::{
 use molecule_core::Element;
 use molecule_editor::{ReplaceMoleculeCommand, SetBondCommand, UndoHistory};
 use molecule_model::{BondOrder, ChargeModel, Molecule, MoleculeGroup};
-use preferences::{AppPreferences, DisplayStyle, ThemeMode};
+use preferences::{AppPreferences, DisplayStyle};
 use prefs_ui::{PrefsUiState, draw_preferences_panel};
 use project_manager::WorkbenchProject;
 use results_views_ui::{draw_builder_fragment_preview, draw_molecule_group_table, draw_view_file_panel};
@@ -114,6 +118,7 @@ pub enum DockTab {
 #[derive(Debug, Clone)]
 pub struct ViewportState {
     pub id: usize,
+    pub group_index: usize,
     pub camera: ArcballCamera,
     pub options: DisplayOptions,
     pub linked: bool,
@@ -127,11 +132,20 @@ impl ViewportState {
         };
         Self {
             id,
+            group_index: 0,
             camera,
             options: DisplayOptions::default(),
             linked: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogViewerMode {
+    #[default]
+    AutoFollowJob,
+    InputDeckPreview,
+    OpenedFile,
 }
 
 #[derive(Default)]
@@ -209,6 +223,12 @@ pub struct WorkbenchState {
     pub file_viewer_edit_mode: bool,
     pub file_viewer_line_sig: u64,
     pub file_viewer_line_ranges: Vec<(usize, usize)>,
+    pub log_viewer_mode: LogViewerMode,
+    pub follow_running_job: bool,
+    pub following_job_id: Option<u64>,
+    pub last_auto_followed_job_id: Option<u64>,
+    pub pending_sibling_repaint: bool,
+    pub focus_window_requests: Vec<&'static str>,
     pub scene_cache: HashMap<usize, (u64, Arc<RenderScene>)>,
     pub builder_preview_scene: Option<(String, Arc<RenderScene>)>,
     pub inspector_gjf_cache: Option<(u64, String)>,
@@ -342,6 +362,12 @@ impl Default for WorkbenchState {
             file_viewer_edit_mode: false,
             file_viewer_line_sig: 0,
             file_viewer_line_ranges: Vec::new(),
+            log_viewer_mode: LogViewerMode::AutoFollowJob,
+            follow_running_job: true,
+            following_job_id: None,
+            last_auto_followed_job_id: None,
+            pending_sibling_repaint: false,
+            focus_window_requests: Vec::new(),
             scene_cache: HashMap::new(),
             builder_preview_scene: None,
             inspector_gjf_cache: None,
@@ -768,7 +794,22 @@ impl WorkbenchState {
         self.animate_mode.hash(&mut h);
         self.status_message.hash(&mut h);
         self.file_viewer_text.len().hash(&mut h);
+        self.file_viewer_line_sig.hash(&mut h);
+        self.last_opened_path.hash(&mut h);
+        std::mem::discriminant(&self.log_viewer_mode).hash(&mut h);
+        self.follow_running_job.hash(&mut h);
+        self.following_job_id.hash(&mut h);
+        self.last_auto_followed_job_id.hash(&mut h);
         self.job_manager.jobs.len().hash(&mut h);
+        self.job_manager.stream_revision.hash(&mut h);
+        self.active_log.is_some().hash(&mut h);
+        if let Some(log) = &self.active_log {
+            log.optimization_steps.len().hash(&mut h);
+            log.normal_modes.len().hash(&mut h);
+        }
+        self.active_fchk.is_some().hash(&mut h);
+        self.mo_ui.selected_mo.hash(&mut h);
+        self.surface_ui.cubes.len().hash(&mut h);
         for spec in SEPARATE_WINDOWS {
             (spec.is_open)(self).hash(&mut h);
         }
@@ -796,21 +837,193 @@ impl WorkbenchState {
         (dipole, vib_vecs, disp)
     }
 
+    /// Opens a standalone OS window (if not already open) and queues an immediate focus/repaint request.
+    pub fn open_and_focus_window(&mut self, spec_id: &'static str) {
+        if let Some(spec) = SEPARATE_WINDOWS.iter().find(|s| s.id == spec_id) {
+            (spec.set_open)(self, true);
+        }
+        self.pending_sibling_repaint = true;
+        if !self.focus_window_requests.contains(&spec_id) {
+            self.focus_window_requests.push(spec_id);
+        }
+    }
+
+    /// Binds the Log & Output Viewer to a specific job (live stream if running, or full output log if finished)
+    /// and focuses the Log & Output Viewer OS window.
+    pub fn open_job_log(&mut self, job_id: u64) {
+        let job_info = self
+            .job_manager
+            .jobs
+            .iter()
+            .find(|j| j.id == job_id)
+            .map(|j| (j.status, j.output_path.clone(), j.name.clone()));
+        let Some((status, output_path, name)) = job_info else {
+            self.status_message = format!("Job #{job_id} not found");
+            return;
+        };
+        self.jobs_ui.selected_job_id = Some(job_id);
+        self.following_job_id = Some(job_id);
+        self.last_auto_followed_job_id = Some(job_id);
+        self.follow_running_job = true;
+        self.log_viewer_mode = LogViewerMode::AutoFollowJob;
+        if !matches!(status, JobStatus::Running | JobStatus::Queued) && output_path.exists() {
+            self.open_path(&output_path);
+            self.log_viewer_mode = LogViewerMode::AutoFollowJob;
+        } else {
+            self.status_message = format!("Following live stream for job #{job_id} ({name})");
+        }
+        self.open_and_focus_window("os_win_openmv_log_viewer");
+    }
+
+    /// Loads an `.fchk` checkpoint into MO Editor + active molecule state without overwriting the
+    /// active `.log` text viewer, and optionally opens/focuses MO Editor.
+    pub fn load_fchk_result(&mut self, fchk_path: &Path, open_mo: bool) {
+        let file_name = fchk_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Checkpoint")
+            .to_string();
+        match parse_fchk_file(fchk_path) {
+            Ok(fchk) => {
+                let mut mol = fchk.to_molecule(self.next_id());
+                if mol.title.trim().is_empty() || mol.title == "Methane (Starter)" {
+                    mol.title = file_name.clone();
+                }
+                let stem = fchk_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                let active_stem_matches = self.active_group().is_some_and(|g| {
+                    let g_stem = std::path::Path::new(&g.name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(g.name.as_str());
+                    g_stem == stem
+                });
+
+                self.mo_ui.load_from_fchk(&fchk);
+                self.spectra_ui.custom_masses.clear();
+                self.spectra_ui.isotopologue_modes.clear();
+                let charges = fchk.mulliken_charges.clone();
+                self.active_fchk = Some(fchk);
+
+                if active_stem_matches {
+                    if let Some(active_mol) = self.active_molecule_mut() {
+                        for (i, &q) in charges.iter().enumerate() {
+                            if let Some(atom) = active_mol.atoms.get_mut(i) {
+                                atom.partial_charges.insert(ChargeModel::Mulliken, q);
+                            }
+                        }
+                    }
+                } else {
+                    let group = MoleculeGroup::new(self.next_id(), file_name.clone(), mol);
+                    self.push_group(group);
+                }
+                self.pending_sibling_repaint = true;
+                self.status_message = format!("Loaded formatted checkpoint: {file_name}");
+                if open_mo {
+                    self.open_and_focus_window("os_win_openmv_mo");
+                }
+            }
+            Err(e) => self.status_message = format!("Error loading .fchk: {e}"),
+        }
+    }
+
+    /// Generates an instant 3D HOMO/Density cube for a completed job and opens Surfaces & Contours.
+    pub fn generate_and_open_job_cube(&mut self, job_id: u64) {
+        let info = self.job_manager.jobs.iter().find(|j| j.id == job_id).map(|j| {
+            (
+                j.name.clone(),
+                j.fchk_path.clone(),
+                j.checkpoint_path.clone(),
+            )
+        });
+        let Some((name, fchk_opt, chk_opt)) = info else {
+            self.status_message = format!("Job #{job_id} not found");
+            return;
+        };
+
+        if let Some(fp) = fchk_opt.filter(|p| p.exists()) {
+            match parse_fchk_file(&fp) {
+                Ok(fchk) => {
+                    match generate_cube_from_fchk(
+                        &fchk,
+                        NativeCubeKind::Homo,
+                        NativeCubeQuality::Medium,
+                    ) {
+                        Ok(grid) => {
+                            self.mo_ui.load_from_fchk(&fchk);
+                            self.active_fchk = Some(fchk);
+                            self.surface_ui.push_cube(grid.clone());
+                            self.active_cube = Some(grid);
+                            self.jobs_ui.cubegen_fchk_path = fp.to_string_lossy().into_owned();
+                            self.status_message =
+                                format!("Generated HOMO surface cube for job #{job_id} ({name})");
+                            self.open_and_focus_window("os_win_openmv_surfaces");
+                        }
+                        Err(e) => {
+                            self.status_message = format!("Cube generation failed for job #{job_id}: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.status_message = format!("Failed to read .fchk for cube: {e}");
+                }
+            }
+            return;
+        }
+
+        if let Some(cp) = chk_opt.filter(|p| {
+            p.exists() && p.extension().and_then(|e| e.to_str()) == Some("ochk")
+        }) {
+            self.jobs_ui.openqc_ochk_path = cp.to_string_lossy().into_owned();
+            let cube_path = cp.with_extension("cub");
+            match run_openqc_cube(
+                &self.prefs.external_engines,
+                &CubegenKind::MoHomo,
+                &cp,
+                &cube_path,
+                CubegenQuality::Medium,
+            ) {
+                Ok(()) => {
+                    if let Ok(grid) = VolumetricGrid::from_file(&cube_path) {
+                        self.surface_ui.push_cube(grid.clone());
+                        self.active_cube = Some(grid);
+                    }
+                    self.status_message =
+                        format!("Generated & loaded OpenQC HOMO cube for job #{job_id}");
+                    self.open_and_focus_window("os_win_openmv_surfaces");
+                }
+                Err(e) => {
+                    self.status_message = format!("OpenQC cube error: {e}");
+                }
+            }
+            return;
+        }
+
+        self.status_message =
+            format!("No .fchk or .ochk checkpoint file found on disk for job #{job_id}");
+    }
+
     pub fn open_path(&mut self, path: &Path) {
         self.last_opened_path = Some(path.to_path_buf());
+        self.pending_sibling_repaint = true;
         let path_str = path.to_string_lossy().into_owned();
         self.prefs.recent_files.retain(|p| p != &path_str);
         self.prefs.recent_files.insert(0, path_str);
         self.prefs.recent_files.truncate(12);
-        if path.metadata().is_ok_and(|m| m.len() < 1_000_000) {
-            self.file_viewer_text = std::fs::read_to_string(path).unwrap_or_default();
-        }
 
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "fchk" | "fch" | "chk")
+            && path.metadata().is_ok_and(|m| m.len() < 8_000_000)
+            && let Ok(txt) = std::fs::read_to_string(path)
+        {
+            self.file_viewer_text = txt;
+        }
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -842,6 +1055,17 @@ impl WorkbenchState {
         }
 
         match ext.as_str() {
+            "esp" => match parse_esp_file(path) {
+                Ok(esp) => {
+                    let pts_len = esp.grid_points.len();
+                    let group = MoleculeGroup::new(self.next_id(), file_name.clone(), esp.molecule);
+                    self.push_group(group);
+                    self.status_message = format!(
+                        "Loaded Gaussian ESP ({pts_len} grid points, ESP charges): {file_name}"
+                    );
+                }
+                Err(e) => self.status_message = format!("Error loading .esp: {e}"),
+            },
             "gjf" | "com" => match load_gjf_file(path) {
                 Ok(job) => {
                     self.route_draft = job.route;
@@ -857,19 +1081,7 @@ impl WorkbenchState {
                     Err(e) => self.status_message = format!("Binary .chk requires external formchk: {e}"),
                 }
             }
-            "fchk" | "fch" => match parse_fchk_file(path) {
-                Ok(fchk) => {
-                    let mol = fchk.to_molecule(self.next_id());
-                    let group = MoleculeGroup::new(self.next_id(), file_name.clone(), mol);
-                    self.mo_ui.load_from_fchk(&fchk);
-                    self.spectra_ui.custom_masses.clear();
-                    self.spectra_ui.isotopologue_modes.clear();
-                    self.active_fchk = Some(fchk);
-                    self.push_group(group);
-                    self.status_message = format!("Loaded formatted checkpoint: {file_name}");
-                }
-                Err(e) => self.status_message = format!("Error loading .fchk: {e}"),
-            },
+            "fchk" | "fch" => self.load_fchk_result(path, true),
             "cub" | "cube" => match VolumetricGrid::from_file(path) {
                 Ok(grid) => {
                     let mol = grid.to_molecule(self.next_id());
@@ -905,17 +1117,26 @@ impl WorkbenchState {
 
     pub fn push_group(&mut self, group: MoleculeGroup) {
         self.project.groups.push(group);
-        self.project.active_group_index = self.project.groups.len() - 1;
+        let new_idx = self.project.groups.len() - 1;
+        self.project.active_group_index = new_idx;
+        if let Some(vp) = self.viewports.get_mut(&self.primary_viewport_id) {
+            vp.group_index = new_idx;
+        }
         self.fit_all_cameras();
     }
 
     pub fn fit_all_cameras(&mut self) {
-        let Some(mol) = self.active_molecule() else {
+        let groups_len = self.project.groups.len();
+        if groups_len == 0 {
             return;
-        };
-        let scene = RenderScene::from_options(mol, &DisplayOptions::default(), None, None, None);
+        }
         for vp in self.viewports.values_mut() {
-            vp.camera.fit_bounds(scene.center, scene.radius);
+            let gi = vp.group_index.min(groups_len - 1);
+            if let Some(mol) = self.project.groups.get(gi).and_then(|g| g.active()) {
+                let scene =
+                    RenderScene::from_options(mol, &DisplayOptions::default(), None, None, None);
+                vp.camera.fit_bounds(scene.center, scene.radius);
+            }
         }
     }
 
@@ -933,11 +1154,9 @@ impl WorkbenchState {
     }
 
     pub fn toggle_theme(&mut self) {
-        self.prefs.workspace_layout.theme_mode = match self.prefs.workspace_layout.theme_mode {
-            ThemeMode::OneDark | ThemeMode::CustomJson => ThemeMode::OneLight,
-            ThemeMode::OneLight => ThemeMode::OneDark,
-        };
+        self.prefs.workspace_layout.theme_mode = self.prefs.workspace_layout.theme_mode.next_builtin();
         self.refresh_theme_tokens();
+        self.pending_sibling_repaint = true;
         self.status_message = format!("Switched theme to {}", self.theme_tokens.name);
     }
 }
@@ -998,9 +1217,36 @@ impl WorkbenchFrameCtx<'_> {
         self.state.next_viewport_id += 1;
         let mut vp = self.state.primary_viewport().clone();
         vp.id = id;
+        vp.group_index = self.state.project.active_group_index;
         self.state.viewports.insert(id, vp);
-        self.dock_state.main_surface_mut().push_to_first_leaf(DockTab::Viewport3D(id));
+        self.dock_state.push_to_focused_leaf(DockTab::Viewport3D(id));
+        self.state.primary_viewport_id = id;
         self.state.status_message = format!("Opened View {id}");
+    }
+
+    /// Opens a Molecule Group (`G1..Gn`) immediately in a new `Viewport3D` tab next to the active tab
+    /// in the focused dock leaf.
+    pub fn open_group_in_new_tab(&mut self, group_idx: usize) {
+        if group_idx >= self.state.project.groups.len() {
+            return;
+        }
+        self.state.project.active_group_index = group_idx;
+
+        let id = self.state.next_viewport_id;
+        self.state.next_viewport_id += 1;
+        let mut vp = self.state.primary_viewport().clone();
+        vp.id = id;
+        vp.group_index = group_idx;
+        if let Some(mol) = self.state.project.groups.get(group_idx).and_then(|g| g.active()) {
+            let scene = RenderScene::from_options(mol, &vp.options, None, None, None);
+            vp.camera.fit_bounds(scene.center, scene.radius);
+        }
+        let g_name = self.state.project.groups[group_idx].name.clone();
+        self.state.viewports.insert(id, vp);
+        self.dock_state.push_to_focused_leaf(DockTab::Viewport3D(id));
+        self.state.primary_viewport_id = id;
+        self.state.pending_sibling_repaint = true;
+        self.state.status_message = format!("Opened G{}: {g_name} in new tab V{id}", group_idx + 1);
     }
 
     pub fn cycle_viewport(&mut self, forward: bool) {
@@ -1528,9 +1774,82 @@ impl WorkbenchFrameCtx<'_> {
     }
     fn draw_main_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.state.job_manager.poll_updates();
+        let stream_changed = self.state.job_manager.poll_updates_changed();
+        let completed_ids = self.state.job_manager.take_completed_jobs();
+        if !completed_ids.is_empty() && self.state.jobs_ui.auto_load_completed {
+            let mut k8s_pulls = Vec::new();
+            let mut local_loads: Vec<(u64, Option<PathBuf>, Option<PathBuf>)> = Vec::new();
+            for id in completed_ids {
+                if let Some(job) = self.state.job_manager.jobs.iter().find(|j| j.id == id) {
+                    if job.backend.starts_with("k8s:") {
+                        k8s_pulls.push(id);
+                    } else {
+                        let out_opt = job.output_path.exists().then(|| job.output_path.clone());
+                        let fchk_opt = job.fchk_path.clone().filter(|p| p.exists());
+                        local_loads.push((id, out_opt, fchk_opt));
+                    }
+                }
+            }
+            let cli = self.state.jobs_ui.cluster_cfg.to_cli_config();
+            for id in k8s_pulls {
+                if let Err(e) = self.state.job_manager.pull_kubernetes_artifacts(id, cli.clone()) {
+                    self.state.status_message = format!("Cluster artifact auto-pull error (#{id}): {e}");
+                }
+            }
+            for (id, out_opt, fchk_opt) in local_loads {
+                if let Some(out_path) = out_opt {
+                    self.state.open_path(&out_path);
+                    self.state.following_job_id = Some(id);
+                    self.state.log_viewer_mode = LogViewerMode::AutoFollowJob;
+                }
+                if let Some(fp) = fchk_opt {
+                    self.state.load_fchk_result(&fp, false);
+                }
+            }
+        }
+        for ev in self.state.job_manager.take_pull_events() {
+            if let Some(err) = ev.error {
+                self.state.status_message =
+                    format!("Cluster pull failed for job #{}: {err}", ev.job_id);
+            } else {
+                self.state.status_message = format!(
+                    "Pulled {} cluster artifact(s) for job #{}",
+                    ev.copied_files.len(),
+                    ev.job_id
+                );
+                if self.state.jobs_ui.auto_load_completed {
+                    let log_file = ev
+                        .copied_files
+                        .iter()
+                        .find(|p| {
+                            matches!(
+                                p.extension().and_then(|e| e.to_str()),
+                                Some("log" | "out" | "esp")
+                            )
+                        })
+                        .cloned();
+                    let fchk_file = ev
+                        .copied_files
+                        .iter()
+                        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("fchk"))
+                        .cloned();
+                    if let Some(lp) = log_file {
+                        self.state.open_path(&lp);
+                        self.state.following_job_id = Some(ev.job_id);
+                        self.state.log_viewer_mode = LogViewerMode::AutoFollowJob;
+                    }
+                    if let Some(fp) = fchk_file {
+                        self.state.load_fchk_result(&fp, false);
+                    }
+                }
+            }
+        }
+        if stream_changed {
+            self.state.pending_sibling_repaint = true;
+            ctx.request_repaint();
+        }
         if self.state.job_manager.has_running_jobs() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
         if self.state.animate_mode {
             self.state.anim_phase += ctx.input(|i| i.stable_dt).min(0.05) * 6.0;
@@ -1756,7 +2075,7 @@ impl WorkbenchFrameCtx<'_> {
                 });
             });
 
-        // 3. Slim Zed Right Rail (Analysis & Compute Tools — Preferences & Help are standalone OS windows only)
+        // 3. Slim Zed Right Rail (Analysis & Compute Tools; Preferences & Help are standalone OS windows)
         egui::Panel::right("zed_right_rail")
             .resizable(false)
             .default_size(34.0)
@@ -1868,7 +2187,7 @@ impl eframe::App for WorkbenchApp {
                 }
             }
         }
-        let (open_flags, repaint_children, has_jobs, unified) = {
+        let (open_flags, repaint_children, has_jobs, unified, focus_requests) = {
             let mut guard = self.shared_state.lock().unwrap_or_else(|e| e.into_inner());
             let before_sig = guard.shared_sync_sig();
             let mut fctx = WorkbenchFrameCtx {
@@ -1898,11 +2217,14 @@ impl eframe::App for WorkbenchApp {
                     self.win_ever_opened[i] = true;
                 }
             }
+            let pending = std::mem::take(&mut guard.pending_sibling_repaint);
+            let focuses = std::mem::take(&mut guard.focus_window_requests);
             (
                 flags,
-                before_sig != after_sig,
+                (before_sig != after_sig) || pending,
                 guard.job_manager.has_running_jobs(),
                 guard.prefs.workspace_layout.unified_single_window,
+                focuses,
             )
         };
         if !unified {
@@ -1913,6 +2235,7 @@ impl eframe::App for WorkbenchApp {
                 &self.win_ever_opened,
                 repaint_children,
                 has_jobs,
+                &focus_requests,
             );
         }
     }
@@ -1949,10 +2272,18 @@ impl TabViewer for WorkbenchTabViewer<'_> {
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         match tab {
             DockTab::Viewport3D(id) => {
-                let g = self.state.project.active_group_index + 1;
-                let m = self.state.active_group().map(|gr| gr.active_frame + 1).unwrap_or(1);
-                let title = self.state.active_molecule().map(|mol| mol.title.as_str()).unwrap_or("View");
-                format!("G{g}:M{m}:V{id} - {title}").into()
+                let groups_len = self.state.project.groups.len();
+                let g_idx = self
+                    .state
+                    .viewports
+                    .get(id)
+                    .map(|v| v.group_index)
+                    .unwrap_or(self.state.project.active_group_index)
+                    .min(groups_len.saturating_sub(1));
+                let grp = self.state.project.groups.get(g_idx);
+                let m = grp.map(|gr| gr.active_frame + 1).unwrap_or(1);
+                let grp_name = grp.map(|gr| gr.name.as_str()).unwrap_or("View");
+                format!("G{}:M{m}:V{id} - {grp_name}", g_idx + 1).into()
             }
             DockTab::BuilderPalette => "Builder & Groups".into(),
             DockTab::AtomListEditor => "Atom List Editor".into(),
@@ -2110,10 +2441,10 @@ struct OsWindowSpec {
 const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     OsWindowSpec {
         id: "os_win_openmv_log_viewer",
-        title: "OpenMV — Log & Output Viewer",
+        title: "OpenMV - Log & Output Viewer",
         subtitle: "Quantum Chemistry Log, Route Deck & Output File Viewer",
         icon: Icon::LogFile,
-        size: [620.0, 680.0],
+        size: [660.0, 680.0],
         resizable: true,
         scrollable: true,
         is_open: |s| s.win_log_viewer_open,
@@ -2122,12 +2453,12 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_builder",
-        title: "OpenMV — Element Fragments & Molecule Builder",
+        title: "OpenMV - Element Fragments & Molecule Builder",
         subtitle: "Periodic Table, Fragment Geometries & Rotatable 3D Preview",
         icon: Icon::PeriodicTable,
-        size: [820.0, 620.0],
+        size: [900.0, 650.0],
         resizable: true,
-        scrollable: true,
+        scrollable: false,
         is_open: |s| s.win_builder_open,
         set_open: |s, v| s.win_builder_open = v,
         draw_fn: |ui, st| {
@@ -2139,10 +2470,10 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_calc_setup",
-        title: "OpenMV — Calculation Setup",
+        title: "OpenMV - Calculation Setup",
         subtitle: "Gaussian / ORCA / OpenQC Calculation Setup",
         icon: Icon::CalcSetup,
-        size: [760.0, 620.0],
+        size: [920.0, 620.0],
         resizable: true,
         scrollable: true,
         is_open: |s| s.win_calc_setup_open,
@@ -2151,10 +2482,10 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_preferences",
-        title: "OpenMV — Preferences",
-        subtitle: "OpenMV Application, Display & Engine Preferences",
+        title: "OpenMV - Preferences",
+        subtitle: "OpenMV Application, Appearance & Engine Preferences",
         icon: Icon::Preferences,
-        size: [640.0, 560.0],
+        size: [840.0, 580.0],
         resizable: true,
         scrollable: true,
         is_open: |s| s.win_preferences_open,
@@ -2163,7 +2494,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_atom_list",
-        title: "OpenMV — Atom List Editor",
+        title: "OpenMV - Atom List Editor",
         subtitle: "Atom Coordinates, Elements, Charges & Selection Editor",
         icon: Icon::AtomList,
         size: [780.0, 540.0],
@@ -2175,10 +2506,10 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_job_manager",
-        title: "OpenMV — Job Manager & Cluster Backends",
-        subtitle: "Execution Queue · Local Workstation / Kubernetes / Slurm HPC Parallel",
+        title: "OpenMV - Job Manager & Cluster Backends",
+        subtitle: "Execution Queue | Local Workstation / Kubernetes / Slurm HPC Parallel",
         icon: Icon::JobCluster,
-        size: [860.0, 620.0],
+        size: [920.0, 640.0],
         resizable: true,
         scrollable: true,
         is_open: |s| s.win_job_manager_open,
@@ -2187,7 +2518,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_help",
-        title: "OpenMV — Help & Interactive Tutorials",
+        title: "OpenMV - Help & Interactive Tutorials",
         subtitle: "OpenMV Reference Manual, Keybindings & Guided Workflows",
         icon: Icon::Help,
         size: [720.0, 560.0],
@@ -2199,7 +2530,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_editors",
-        title: "OpenMV — Structure Editors",
+        title: "OpenMV - Structure Editors",
         subtitle: "Z-Matrix, Redundant Coordinates, Connection (QST), Symmetry & PBC",
         icon: Icon::Rebond,
         size: [760.0, 560.0],
@@ -2215,10 +2546,10 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_surfaces",
-        title: "OpenMV — Surfaces & Contours",
+        title: "OpenMV - Surfaces & Contours",
         subtitle: "Volumetric Density, Electrostatic Potential & 2D Contours",
         icon: Icon::Surfaces,
-        size: [680.0, 560.0],
+        size: [840.0, 580.0],
         resizable: true,
         scrollable: true,
         is_open: |s| s.win_surfaces_open,
@@ -2227,7 +2558,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_mo",
-        title: "OpenMV — Molecular Orbital (MO) Editor",
+        title: "OpenMV - Molecular Orbital (MO) Editor",
         subtitle: "Alpha / Beta Molecular Orbitals & Occupancies",
         icon: Icon::Orbitals,
         size: [720.0, 580.0],
@@ -2239,7 +2570,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_spectra",
-        title: "OpenMV — Results & Spectra",
+        title: "OpenMV - Results & Spectra",
         subtitle: "Vibrational IR/Raman, NMR, UV-Vis, SCF Plot, Mixture & Isotopologues",
         icon: Icon::Spectra,
         size: [820.0, 600.0],
@@ -2251,7 +2582,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_graph3d",
-        title: "OpenMV — 3D Results Visualizer",
+        title: "OpenMV - 3D Results Visualizer",
         subtitle: "3D Scan Surface & Multi-Frame Waterfall Visualizer",
         icon: Icon::Graph3D,
         size: [740.0, 580.0],
@@ -2263,7 +2594,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_inspector",
-        title: "OpenMV — Inspector & .gjf Deck",
+        title: "OpenMV - Inspector & .gjf Deck",
         subtitle: "Molecule Summary, Electronic State & Live Gaussian Deck",
         icon: Icon::FileSave,
         size: [620.0, 560.0],
@@ -2275,7 +2606,7 @@ const SEPARATE_WINDOWS: &[OsWindowSpec] = &[
     },
     OsWindowSpec {
         id: "os_win_openmv_group_table",
-        title: "OpenMV — Molecule Group Table",
+        title: "OpenMV - Molecule Group Table",
         subtitle: "Multi-Frame Conformer / IRC / Scan Group Comparison Table",
         icon: Icon::WindowLayout,
         size: [700.0, 500.0],
@@ -2294,6 +2625,7 @@ fn draw_separate_os_windows(
     ever_opened: &[bool; SEPARATE_WINDOWS.len()],
     repaint_children: bool,
     has_jobs: bool,
+    focus_requests: &[&'static str],
 ) {
     for (idx, spec) in SEPARATE_WINDOWS.iter().enumerate() {
         let is_open = open_flags[idx];
@@ -2312,7 +2644,13 @@ fn draw_separate_os_windows(
             .with_visible(is_open);
 
         if is_open {
+            let wants_focus = focus_requests.contains(&spec.id);
+            if wants_focus {
+                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
+            }
             let should_wake = repaint_children
+                || wants_focus
                 || (has_jobs
                     && matches!(
                         spec.id,
@@ -2361,7 +2699,8 @@ fn draw_separate_os_windows(
                 guard.win_help_open = true;
             }
             let after_sig = guard.shared_sync_sig();
-            if before_sig != after_sig {
+            if before_sig != after_sig || !guard.focus_window_requests.is_empty() {
+                guard.pending_sibling_repaint = true;
                 parent_ctx.request_repaint();
             }
         });
@@ -2371,8 +2710,21 @@ fn draw_separate_os_windows(
 impl WorkbenchTabViewer<'_> {
     fn draw_viewport(&mut self, ui: &mut Ui, view_id: usize) {
         self.state.primary_viewport_id = view_id;
-        self.state.viewports.entry(view_id).or_insert_with(|| ViewportState::new(view_id));
+        let fallback_group = self
+            .state
+            .project
+            .active_group_index
+            .min(self.state.project.groups.len().saturating_sub(1));
+        self.state.viewports.entry(view_id).or_insert_with(|| {
+            let mut v = ViewportState::new(view_id);
+            v.group_index = fallback_group;
+            v
+        });
         let mut vp = self.state.viewports.get(&view_id).unwrap().clone();
+        if !self.state.project.groups.is_empty() {
+            vp.group_index = vp.group_index.min(self.state.project.groups.len() - 1);
+            self.state.project.active_group_index = vp.group_index;
+        }
         let tokens = self.state.theme_tokens.clone();
 
         // Compact Zed Viewport Toolbar Strip
@@ -2561,9 +2913,14 @@ impl WorkbenchTabViewer<'_> {
             self.state.sync_cameras_from(view_id);
         }
 
-        if self.state.active_molecule().is_some() {
+        if let Some(mol) = self
+            .state
+            .project
+            .groups
+            .get(vp.group_index)
+            .and_then(|g| g.active())
+        {
             let scene = {
-                let mol = self.state.active_molecule().unwrap();
                 let base_sig = compute_viewport_scene_sig(self.state, mol, &vp.options);
                 if !self.state.surface_ui.dirty
                     && let Some((cached_sig, cached_scene)) = self.state.scene_cache.get(&view_id)
@@ -2577,16 +2934,11 @@ impl WorkbenchTabViewer<'_> {
                     };
                     self.state.surface_ui.sync_and_apply_to_scene(&mut raw_scene);
                     let built = Arc::new(raw_scene);
-                    let synced_sig = compute_viewport_scene_sig(
-                        self.state,
-                        self.state.active_molecule().unwrap(),
-                        &vp.options,
-                    );
+                    let synced_sig = compute_viewport_scene_sig(self.state, mol, &vp.options);
                     self.state.scene_cache.insert(view_id, (synced_sig, Arc::clone(&built)));
                     built
                 }
             };
-            let mol = self.state.active_molecule().unwrap();
 
             let bg = vp.options.background_rgb;
             let fog_density = if vp.options.depth_fog { vp.options.fog_density } else { 0.0 };
@@ -2619,8 +2971,30 @@ impl WorkbenchTabViewer<'_> {
                 || vp.options.show_bond_lengths
             {
                 let vp_mat = vp.camera.view_proj_matrix(rect);
+                let mut mol_center_2d = rect.center();
+                if let Some(sp_c) = ArcballCamera::project_point_with_vp(
+                    &vp_mat,
+                    Vec3::new(
+                        mol.centroid()[0] as f32,
+                        mol.centroid()[1] as f32,
+                        mol.centroid()[2] as f32,
+                    ),
+                    rect,
+                ) {
+                    mol_center_2d = sp_c;
+                }
 
                 if vp.options.label_mode != AtomLabelMode::None {
+                    let charge_profile =
+                        if let ColorScheme::PartialCharge(model) = vp.options.color_scheme {
+                            Some(resolve_molecule_charge_profile(
+                                mol,
+                                model,
+                                vp.options.charge_color_range,
+                            ))
+                        } else {
+                            None
+                        };
                     for (i, atom) in mol.atoms.iter().enumerate() {
                         if (!vp.options.show_hydrogens && atom.element() == Element::H)
                             || (!vp.options.show_dummy_atoms && atom.kind.is_virtual())
@@ -2628,14 +3002,66 @@ impl WorkbenchTabViewer<'_> {
                             continue;
                         }
                         if let Some(txt) = format_atom_label(atom, i, vp.options.label_mode) {
-                            let w = Vec3::new(atom.position[0] as f32, atom.position[1] as f32, atom.position[2] as f32);
-                            if let Some(sp) = ArcballCamera::project_point_with_vp(&vp_mat, w, rect) && rect.contains(sp) {
-                                ui.painter().text(
-                                    sp + egui::vec2(8.0, -8.0),
-                                    egui::Align2::LEFT_BOTTOM,
+                            let w = Vec3::new(
+                                atom.position[0] as f32,
+                                atom.position[1] as f32,
+                                atom.position[2] as f32,
+                            );
+                            if let Some(sp) = ArcballCamera::project_point_with_vp(&vp_mat, w, rect)
+                                && rect.contains(sp)
+                            {
+                                let atom_rgba = if let Some(ref prof) = charge_profile {
+                                    diverging_charge_color(prof.charges[i], prof.scale_range)
+                                } else {
+                                    resolve_atom_color(
+                                        atom,
+                                        vp.options.color_scheme,
+                                        vp.options.charge_color_range,
+                                    )
+                                };
+                                let pal = contrast_label_palette(atom_rgba);
+                                let radial = sp - mol_center_2d;
+                                let dir_2d = if radial.length_sq() > 9.0 {
+                                    radial.normalized()
+                                } else {
+                                    egui::vec2(0.707, -0.707)
+                                };
+                                let anchor = sp + dir_2d * 14.0;
+
+                                let fg = Color32::from_rgb(pal.fg_rgb[0], pal.fg_rgb[1], pal.fg_rgb[2]);
+                                let bg = Color32::from_rgba_unmultiplied(
+                                    pal.bg_rgb[0],
+                                    pal.bg_rgb[1],
+                                    pal.bg_rgb[2],
+                                    232,
+                                );
+                                let rim =
+                                    Color32::from_rgb(pal.rim_rgb[0], pal.rim_rgb[1], pal.rim_rgb[2]);
+                                let galley = ui.painter().layout_no_wrap(
                                     txt,
-                                    egui::FontId::monospace(11.0),
-                                    Color32::from_rgb(245, 240, 190),
+                                    egui::FontId::new(14.5, egui::FontFamily::Proportional),
+                                    fg,
+                                );
+                                let pill_pos = (anchor - galley.size() * 0.5).clamp(
+                                    rect.min + egui::vec2(4.0, 4.0),
+                                    rect.max - galley.size() - egui::vec2(4.0, 4.0),
+                                );
+                                let pill_rect =
+                                    egui::Rect::from_min_size(pill_pos, galley.size())
+                                        .expand2(egui::vec2(5.0, 2.0));
+                                ui.painter().rect(
+                                    pill_rect,
+                                    4.0,
+                                    bg,
+                                    Stroke::new(1.25, rim),
+                                    egui::StrokeKind::Outside,
+                                );
+                                ui.painter()
+                                    .galley(pill_pos, std::sync::Arc::clone(&galley), fg);
+                                ui.painter().galley(
+                                    pill_pos + egui::vec2(0.55, 0.0),
+                                    galley,
+                                    fg,
                                 );
                             }
                         }
@@ -2646,14 +3072,25 @@ impl WorkbenchTabViewer<'_> {
                     for (idx, rs) in detect_chiral_centers(mol) {
                         let p = mol.atoms[idx].position;
                         let w = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
-                        if let Some(sp) = ArcballCamera::project_point_with_vp(&vp_mat, w, rect) && rect.contains(sp) {
-                            ui.painter().text(
-                                sp + egui::vec2(-10.0, 10.0),
-                                egui::Align2::RIGHT_TOP,
+                        if let Some(sp) = ArcballCamera::project_point_with_vp(&vp_mat, w, rect)
+                            && rect.contains(sp)
+                        {
+                            let pos = sp + egui::vec2(-14.0, 12.0);
+                            let g = ui.painter().layout_no_wrap(
                                 format!("({rs})"),
-                                egui::FontId::proportional(12.0),
-                                Color32::from_rgb(255, 195, 75),
+                                egui::FontId::new(13.5, egui::FontFamily::Proportional),
+                                Color32::from_rgb(255, 208, 92),
                             );
+                            let r_pill = egui::Rect::from_min_size(pos, g.size())
+                                .expand2(egui::vec2(4.0, 1.5));
+                            ui.painter().rect(
+                                r_pill,
+                                3.0,
+                                Color32::from_rgba_unmultiplied(18, 22, 30, 225),
+                                Stroke::new(1.0, Color32::from_rgb(255, 195, 75)),
+                                egui::StrokeKind::Outside,
+                            );
+                            ui.painter().galley(pos, g, Color32::from_rgb(255, 208, 92));
                         }
                     }
                 }
@@ -2667,46 +3104,135 @@ impl WorkbenchTabViewer<'_> {
                             ((pa[1] + pb[1]) * 0.5) as f32,
                             ((pa[2] + pb[2]) * 0.5) as f32,
                         );
-                        if let Some(sp) = ArcballCamera::project_point_with_vp(&vp_mat, mid, rect) && rect.contains(sp) {
+                        if let Some(sp) = ArcballCamera::project_point_with_vp(&vp_mat, mid, rect)
+                            && rect.contains(sp)
+                        {
                             let d = distance(pa, pb);
-                            ui.painter().text(
-                                sp,
-                                egui::Align2::CENTER_CENTER,
+                            let g = ui.painter().layout_no_wrap(
                                 format!("{d:.2}"),
-                                egui::FontId::monospace(10.0),
-                                Color32::from_rgb(160, 225, 255),
+                                egui::FontId::monospace(12.0),
+                                Color32::from_rgb(175, 232, 255),
                             );
+                            let pos = sp - g.size() * 0.5;
+                            let r_pill = egui::Rect::from_min_size(pos, g.size())
+                                .expand2(egui::vec2(4.0, 1.5));
+                            ui.painter().rect_filled(
+                                r_pill,
+                                3.0,
+                                Color32::from_rgba_unmultiplied(12, 16, 24, 215),
+                            );
+                            ui.painter().galley(pos, g, Color32::from_rgb(175, 232, 255));
                         }
                     }
                 }
             }
 
-            if let ColorScheme::PartialCharge(_) = vp.options.color_scheme {
-                let r = vp.options.charge_color_range;
+            if let ColorScheme::PartialCharge(model) = vp.options.color_scheme {
+                let prof = resolve_molecule_charge_profile(mol, model, vp.options.charge_color_range);
+                let r = prof.scale_range;
+                let source_lbl = if prof.is_estimated {
+                    "Partial Charge (Est. Pauling)"
+                } else {
+                    match model {
+                        ChargeModel::Mulliken => "Partial Charge (Mulliken)",
+                        ChargeModel::Apt => "Partial Charge (APT)",
+                        ChargeModel::Esp => "Partial Charge (ESP)",
+                        ChargeModel::Hirshfeld => "Partial Charge (Hirshfeld)",
+                        ChargeModel::Nbo => "Partial Charge (NBO)",
+                        ChargeModel::Cm5 => "Partial Charge (CM5)",
+                        ChargeModel::User => "Partial Charge (User)",
+                    }
+                };
                 let bar_rect = egui::Rect::from_min_size(
-                    rect.right_top() + egui::vec2(-135.0, 12.0),
-                    egui::vec2(120.0, 14.0),
+                    rect.right_top() + egui::vec2(-168.0, 12.0),
+                    egui::vec2(150.0, 14.0),
                 );
-                for step in 0..24 {
-                    let t = -r + (2.0 * r) * (step as f64 / 23.0);
+                let card = egui::Rect::from_min_size(
+                    rect.right_top() + egui::vec2(-176.0, 6.0),
+                    egui::vec2(166.0, 52.0),
+                );
+                ui.painter().rect(
+                    card,
+                    5.0,
+                    Color32::from_rgba_unmultiplied(14, 18, 26, 220),
+                    Stroke::new(1.0, tokens.border),
+                    egui::StrokeKind::Outside,
+                );
+                ui.painter().text(
+                    card.left_top() + egui::vec2(8.0, 4.0),
+                    egui::Align2::LEFT_TOP,
+                    source_lbl,
+                    egui::FontId::proportional(10.5),
+                    tokens.text,
+                );
+                let bar = egui::Rect::from_min_size(
+                    bar_rect.left_top() + egui::vec2(0.0, 14.0),
+                    egui::vec2(150.0, 12.0),
+                );
+                for step in 0..30 {
+                    let t = -r + (2.0 * r) * (step as f64 / 29.0);
                     let c = diverging_charge_color(t, r);
                     let sub = egui::Rect::from_min_size(
-                        egui::pos2(bar_rect.left() + step as f32 * 5.0, bar_rect.top()),
-                        egui::vec2(5.0, 14.0),
+                        egui::pos2(bar.left() + step as f32 * 5.0, bar.top()),
+                        egui::vec2(5.0, 12.0),
                     );
                     ui.painter().rect_filled(
                         sub,
                         0.0,
-                        Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8),
+                        Color32::from_rgb(
+                            (c[0].clamp(0.0, 1.0) * 255.0) as u8,
+                            (c[1].clamp(0.0, 1.0) * 255.0) as u8,
+                            (c[2].clamp(0.0, 1.0) * 255.0) as u8,
+                        ),
                     );
                 }
                 ui.painter().text(
-                    bar_rect.left_bottom() + egui::vec2(0.0, 4.0),
+                    bar.left_bottom() + egui::vec2(0.0, 2.0),
                     egui::Align2::LEFT_TOP,
-                    format!("-{r:.2}     0     +{r:.2}"),
+                    format!("-{r:.2}      0      +{r:.2}"),
                     egui::FontId::monospace(10.0),
-                    Color32::from_gray(230),
+                    tokens.text,
                 );
+            } else if vp.options.color_scheme == ColorScheme::OniomLayer
+                || vp.options.style == DisplayStyle::OniomMixed
+            {
+                let card = egui::Rect::from_min_size(
+                    rect.right_top() + egui::vec2(-188.0, 6.0),
+                    egui::vec2(178.0, 66.0),
+                );
+                ui.painter().rect(
+                    card,
+                    5.0,
+                    Color32::from_rgba_unmultiplied(14, 18, 26, 220),
+                    Stroke::new(1.0, tokens.border),
+                    egui::StrokeKind::Outside,
+                );
+                ui.painter().text(
+                    card.left_top() + egui::vec2(8.0, 4.0),
+                    egui::Align2::LEFT_TOP,
+                    "ONIOM Layers",
+                    egui::FontId::proportional(11.0),
+                    tokens.text,
+                );
+                for (row, (dot_col, lbl)) in [
+                    (Color32::from_rgb(235, 178, 45), "High: Ball & Stick (CPK)"),
+                    (Color32::from_rgb(45, 188, 225), "Medium: Tube (Teal)"),
+                    (Color32::from_rgb(108, 118, 178), "Low: Wireframe (Indigo)"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = card.top() + 22.0 + row as f32 * 14.0;
+                    ui.painter()
+                        .circle_filled(egui::pos2(card.left() + 14.0, y + 5.0), 4.0, dot_col);
+                    ui.painter().text(
+                        egui::pos2(card.left() + 24.0, y),
+                        egui::Align2::LEFT_TOP,
+                        lbl,
+                        egui::FontId::proportional(10.5),
+                        tokens.text_muted,
+                    );
+                }
             }
 
             // Crisp Selection Outlines painted AFTER the 3D scene pass so background fill never occludes them
@@ -3054,223 +3580,421 @@ fn draw_smart_slide_hud(
 }
 
 fn draw_builder_panel(state: &mut WorkbenchState, ui: &mut Ui) {
-    let tint = state.theme_tokens.text;
-    // Top strip: Category selector + Capture Custom + Molecule Groups
-    ui.horizontal_wrapped(|ui| {
-        for (cat, icon, lbl) in [
-            (FragmentCategory::ElementHybrid, Icon::PeriodicTable, "Elements"),
-            (FragmentCategory::Ring, Icon::Clean, "Rings"),
-            (FragmentCategory::RGroup, Icon::Rebond, "R-Groups"),
-            (FragmentCategory::Biological, Icon::Symmetrize, "Bio"),
-            (FragmentCategory::Custom, Icon::BuildAtom, "Custom"),
-        ] {
-            let selected = state.active_category == cat;
-            let r = zed_icon_pill(ui, &state.theme_tokens, selected, icon, lbl);
-            with_tip(&r, ui, HelpTopic::BuilderFragments, &mut state.help_ui);
-            if r.clicked() && !selected {
-                state.active_category = cat;
-                state.armed_custom_fragment = None;
-                if let Some(first_idx) = state.templates.iter().position(|t| t.category == cat) {
-                    state.active_template_idx = first_idx;
-                }
-                if cat == FragmentCategory::ElementHybrid {
-                    let tpl = periodic_table_ui::build_element_geometry_template(
-                        state.periodic_selection,
-                        state.periodic_coord,
-                    );
-                    state.armed_custom_fragment = Some(tpl);
-                }
-            }
-        }
-        let r_cap = icon_button(ui, Icon::BuildAtom, "+ Custom", tint);
-        with_tip(&r_cap, ui, HelpTopic::CustomFragment, &mut state.help_ui);
-        if r_cap.clicked() {
-            state.capture_custom_fragment();
-        }
-        ui.separator();
-        let active_grp_name = state
-            .active_group()
-            .map(|g| format!("G{}: {}", state.project.active_group_index + 1, g.name))
-            .unwrap_or_else(|| "Group".into());
-        egui::ComboBox::from_id_salt("builder_group_select")
-            .selected_text(active_grp_name)
-            .show_ui(ui, |ui| {
-                for i in 0..state.project.groups.len() {
-                    let name = format!("G{}: {}", i + 1, state.project.groups[i].name);
-                    if ui.selectable_label(i == state.project.active_group_index, name).clicked() {
-                        state.project.active_group_index = i;
-                        state.fit_all_cameras();
+    let tokens = state.theme_tokens.clone();
+    let card_frame = || {
+        Frame::new()
+            .fill(tokens.elevated_surface_bg)
+            .stroke(Stroke::new(1.0, tokens.border))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(Margin::same(8))
+    };
+
+    egui::ScrollArea::vertical()
+        .id_salt("builder_panel_vscroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Top strip card: Category selector + Capture Custom + Active Molecule Group
+            card_frame()
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
+                        for (cat, icon, lbl) in [
+                            (FragmentCategory::ElementHybrid, Icon::PeriodicTable, "Elements"),
+                            (FragmentCategory::Ring, Icon::Clean, "Rings"),
+                            (FragmentCategory::RGroup, Icon::Rebond, "R-Groups"),
+                            (FragmentCategory::Biological, Icon::Symmetrize, "Bio"),
+                            (FragmentCategory::Custom, Icon::BuildAtom, "Custom"),
+                        ] {
+                            let selected = state.active_category == cat;
+                            let r = zed_icon_pill(ui, &tokens, selected, icon, lbl);
+                            with_tip(&r, ui, HelpTopic::BuilderFragments, &mut state.help_ui);
+                            if r.clicked() && !selected {
+                                state.active_category = cat;
+                                state.armed_custom_fragment = None;
+                                if let Some(first_idx) =
+                                    state.templates.iter().position(|t| t.category == cat)
+                                {
+                                    state.active_template_idx = first_idx;
+                                }
+                                if cat == FragmentCategory::ElementHybrid {
+                                    let tpl = periodic_table_ui::build_element_geometry_template(
+                                        state.periodic_selection,
+                                        state.periodic_coord,
+                                    );
+                                    state.armed_custom_fragment = Some(tpl);
+                                }
+                            }
+                        }
+                        let r_cap = zed_icon_pill(ui, &tokens, false, Icon::BuildAtom, "+ Custom");
+                        with_tip(&r_cap, ui, HelpTopic::CustomFragment, &mut state.help_ui);
+                        if r_cap.clicked() {
+                            state.capture_custom_fragment();
+                        }
+                        ui.separator();
+                        let active_grp_name = state
+                            .active_group()
+                            .map(|g| format!("G{}: {}", state.project.active_group_index + 1, g.name))
+                            .unwrap_or_else(|| "Group".into());
+                        egui::ComboBox::from_id_salt("builder_group_select")
+                            .selected_text(active_grp_name)
+                            .show_ui(ui, |ui| {
+                                for i in 0..state.project.groups.len() {
+                                    let name = format!("G{}: {}", i + 1, state.project.groups[i].name);
+                                    if ui
+                                        .selectable_label(i == state.project.active_group_index, name)
+                                        .clicked()
+                                    {
+                                        state.project.active_group_index = i;
+                                        state.fit_all_cameras();
+                                    }
+                                }
+                            });
+                    });
+                });
+
+            ui.add_space(6.0);
+
+            let cat = state.active_category;
+            let avail_w = ui.available_width();
+
+            let draw_primary_selector = |ui: &mut Ui, state: &mut WorkbenchState, tokens: &ZedTokens| {
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if cat == FragmentCategory::ElementHybrid {
+                        if let Some(tpl) = periodic_table_ui::draw_periodic_table_grid(
+                            ui,
+                            &mut state.periodic_selection,
+                            &mut state.periodic_coord,
+                            &mut state.help_ui,
+                            tokens,
+                        ) {
+                            state.tool_mode = ToolMode::BuildFragment;
+                            state.status_message = format!(
+                                "Armed '{}' - click atom to graft or empty space to place",
+                                tpl.name
+                            );
+                            state.armed_custom_fragment = Some(tpl);
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Available Templates")
+                                .strong()
+                                .small()
+                                .color(tokens.text),
+                        );
+                        ui.add_space(4.0);
+                        let mut any_in_cat = false;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                            for (idx, tpl) in state.templates.iter().enumerate() {
+                                if tpl.category != cat {
+                                    continue;
+                                }
+                                any_in_cat = true;
+                                let selected = state.armed_custom_fragment.is_none()
+                                    && state.active_template_idx == idx
+                                    && state.tool_mode == ToolMode::BuildFragment;
+                                let r = ui.add(
+                                    egui::Button::new(
+                                        RichText::new(&tpl.name)
+                                            .small()
+                                            .color(if selected { tokens.text } else { tokens.text_muted }),
+                                    )
+                                    .fill(if selected {
+                                        tokens.border_selected
+                                    } else {
+                                        tokens.element_bg
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if selected {
+                                            tokens.border_focused
+                                        } else {
+                                            tokens.border_variant
+                                        },
+                                    ))
+                                    .corner_radius(egui::CornerRadius::same(4)),
+                                );
+                                with_tip(&r, ui, HelpTopic::ToolBuildFragment, &mut state.help_ui);
+                                if r.clicked() {
+                                    state.armed_custom_fragment = None;
+                                    state.active_template_idx = idx;
+                                    state.tool_mode = ToolMode::BuildFragment;
+                                    state.status_message = format!(
+                                        "Armed '{}' - click atom to graft or empty space to place",
+                                        tpl.name
+                                    );
+                                }
+                            }
+                            if !any_in_cat {
+                                ui.label(
+                                    RichText::new(
+                                        "No custom fragments captured yet. Click '+ Custom' above.",
+                                    )
+                                    .small()
+                                    .color(tokens.text_muted),
+                                );
+                            }
+                        });
                     }
-                }
-            });
-    });
+                });
+            };
 
-    ui.separator();
-
-    let cat = state.active_category;
-    if cat == FragmentCategory::ElementHybrid {
-        // Full 18-column Periodic Table (non-scrollable, matching GaussView Element Fragments layout)
-        if let Some(tpl) = periodic_table_ui::draw_periodic_table_grid(
-            ui,
-            &mut state.periodic_selection,
-            &mut state.periodic_coord,
-            &mut state.help_ui,
-        ) {
-            state.tool_mode = ToolMode::BuildFragment;
-            state.status_message = format!(
-                "Armed '{}' — click atom to graft or empty space to place",
-                tpl.name
-            );
-            state.armed_custom_fragment = Some(tpl);
-        }
-
-        ui.separator();
-
-        // Bottom half: Flex-bounded Left (Fragment cards + Wrapped Structure Actions); Right = Dedicated 3D Preview
-        let avail_w = ui.available_width();
-        let preview_w = (avail_w * 0.30).clamp(210.0, 290.0);
-        let left_w = (avail_w - preview_w - 18.0).max(260.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(left_w, 210.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(left_w);
-                    ui.set_max_width(left_w);
+            let draw_coord_card = |ui: &mut Ui, state: &mut WorkbenchState, tokens: &ZedTokens| {
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     if let Some(tpl) = periodic_table_ui::draw_periodic_coord_cards(
                         ui,
                         &mut state.periodic_selection,
                         &mut state.periodic_coord,
                         &mut state.help_ui,
+                        tokens,
                     ) {
                         state.tool_mode = ToolMode::BuildFragment;
                         state.status_message = format!(
-                            "Armed '{}' — click atom to graft or empty space to place",
+                            "Armed '{}' - click atom to graft or empty space to place",
                             tpl.name
                         );
                         state.armed_custom_fragment = Some(tpl);
                     }
-                    ui.add_space(6.0);
-                    draw_compact_structure_actions(state, ui);
-                },
-            );
-            ui.separator();
-            ui.allocate_ui_with_layout(
-                egui::vec2(preview_w, 210.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(preview_w);
-                    ui.set_max_width(preview_w);
-                    draw_builder_fragment_preview(ui, state);
-                },
-            );
-        });
-    } else {
-        // Rings / R-Groups / Bio / Custom (Fixed non-scrollable 2-column grid + Rotatable 3D Preview)
-        ui.columns(2, |cols| {
-            cols[0].strong("Available Templates");
-            let mut any_in_cat = false;
-            cols[0].horizontal_wrapped(|ui| {
-                for (idx, tpl) in state.templates.iter().enumerate() {
-                    if tpl.category != cat {
-                        continue;
-                    }
-                    any_in_cat = true;
-                    let selected = state.armed_custom_fragment.is_none()
-                        && state.active_template_idx == idx
-                        && state.tool_mode == ToolMode::BuildFragment;
-                    let r = ui.selectable_label(selected, &tpl.name);
-                    with_tip(&r, ui, HelpTopic::ToolBuildFragment, &mut state.help_ui);
-                    if r.clicked() {
-                        state.armed_custom_fragment = None;
-                        state.active_template_idx = idx;
-                        state.tool_mode = ToolMode::BuildFragment;
-                        state.status_message = format!(
-                            "Armed '{}' — click atom to graft or empty space to place",
-                            tpl.name
-                        );
-                    }
-                }
-                if !any_in_cat {
-                    ui.label(
-                        RichText::new("No custom fragments captured yet. Click '+ Custom' above.")
-                            .small()
-                            .color(Color32::GRAY),
-                    );
-                }
-            });
-            cols[0].separator();
-            draw_compact_structure_actions(state, &mut cols[0]);
+                });
+            };
 
-            draw_builder_fragment_preview(&mut cols[1], state);
-            if let Some(group) = state.active_group_mut() && group.frames.len() > 1 {
-                cols[1].separator();
-                cols[1].label(format!("Frame {} / {}", group.active_frame + 1, group.frames.len()));
-                let max_idx = group.frames.len() - 1;
-                cols[1].add(egui::Slider::new(&mut group.active_frame, 0..=max_idx));
+            let draw_preview_card = |ui: &mut Ui, state: &mut WorkbenchState| {
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    draw_builder_fragment_preview(ui, state);
+                    if let Some(group) = state.active_group_mut()
+                        && group.frames.len() > 1
+                    {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Frame {}/{}",
+                                    group.active_frame + 1,
+                                    group.frames.len()
+                                ))
+                                .small(),
+                            );
+                            let max_idx = group.frames.len() - 1;
+                            ui.add(egui::Slider::new(&mut group.active_frame, 0..=max_idx));
+                        });
+                    }
+                });
+            };
+
+            let draw_actions_card = |ui: &mut Ui, state: &mut WorkbenchState| {
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    draw_compact_structure_actions(state, ui);
+                });
+            };
+
+            if avail_w >= 1080.0 {
+                // Wide / Fullscreen layout: balanced 2-column workspace (Table+Frags on left, 3D Preview+Actions sidebar on right)
+                let sidebar_w = (avail_w * 0.31).clamp(300.0, 390.0);
+                let main_w = (avail_w - sidebar_w - 8.0).max(620.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(main_w);
+                        ui.set_max_width(main_w);
+                        draw_primary_selector(ui, state, &tokens);
+                        if cat == FragmentCategory::ElementHybrid {
+                            ui.add_space(6.0);
+                            draw_coord_card(ui, state, &tokens);
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(sidebar_w);
+                        ui.set_max_width(sidebar_w);
+                        draw_preview_card(ui, state);
+                        ui.add_space(6.0);
+                        draw_actions_card(ui, state);
+                    });
+                });
+            } else if avail_w >= 680.0 {
+                // Standard windowed layout: Periodic Table / Library on top, strictly bounded 2-col bottom (Frags+Actions | 3D Preview)
+                draw_primary_selector(ui, state, &tokens);
+                ui.add_space(6.0);
+                let right_w = (avail_w * 0.34).clamp(220.0, 300.0);
+                let left_w = (avail_w - right_w - 8.0).max(260.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        ui.set_max_width(left_w);
+                        if cat == FragmentCategory::ElementHybrid {
+                            draw_coord_card(ui, state, &tokens);
+                            ui.add_space(6.0);
+                        }
+                        draw_actions_card(ui, state);
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(right_w);
+                        ui.set_max_width(right_w);
+                        draw_preview_card(ui, state);
+                    });
+                });
+            } else {
+                // Compact / narrow / minimized window layout: clean full-width stack with zero clipping
+                draw_primary_selector(ui, state, &tokens);
+                ui.add_space(6.0);
+                if cat == FragmentCategory::ElementHybrid {
+                    draw_coord_card(ui, state, &tokens);
+                    ui.add_space(6.0);
+                }
+                draw_preview_card(ui, state);
+                ui.add_space(6.0);
+                draw_actions_card(ui, state);
             }
         });
-    }
 }
 
 fn draw_compact_structure_actions(state: &mut WorkbenchState, ui: &mut Ui) {
-    let tint = state.theme_tokens.text;
-    ui.label(RichText::new("Structure Actions:").strong().small());
-    ui.horizontal_wrapped(|ui| {
-        let r1 = icon_button(ui, Icon::AddH, "+ Valence H", tint);
-        with_tip(&r1, ui, HelpTopic::AddValence, &mut state.help_ui);
-        if r1.clicked() {
-            state.add_valence_active();
-        }
+    let tokens = state.theme_tokens.clone();
+    ui.label(
+        RichText::new("Structure Actions")
+            .strong()
+            .small()
+            .color(tokens.text),
+    );
+    ui.add_space(4.0);
 
-        let r2 = icon_button(ui, Icon::Clean, "Clean", tint);
-        with_tip(&r2, ui, HelpTopic::CleanStructure, &mut state.help_ui);
-        if r2.clicked() {
-            state.clean_active();
-        }
+    let avail = ui.available_width();
+    let cols = ((avail + 5.0) / 112.0).floor().clamp(2.0, 4.0) as usize;
+    let cell_w = ((avail - (cols as f32 - 1.0) * 5.0) / cols as f32).max(84.0);
 
-        let r3 = icon_button(ui, Icon::Rebond, "Rebond", tint);
-        with_tip(&r3, ui, HelpTopic::RebondAndWeakBonds, &mut state.help_ui);
-        if r3.clicked() {
-            state.rebond_active();
-        }
+    #[derive(Clone, Copy)]
+    enum BuilderAction {
+        ValenceH,
+        Clean,
+        Rebond,
+        Symmetrize,
+        Reorient,
+        CentroidX,
+        Invert,
+        Newman,
+    }
 
-        let r_sym = icon_button(ui, Icon::Symmetrize, "Symmetrize", tint);
-        with_tip(&r_sym, ui, HelpTopic::ReorientAndSymmetrize, &mut state.help_ui);
-        if r_sym.clicked() && let Some(mut next) = state.active_molecule().cloned() {
-            let pg = symmetrize_molecule(&mut next, SymmetryTolerance::Loose);
-            state.apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
-        }
+    let items = [
+        (Icon::AddH, "+ Valence H", HelpTopic::AddValence, BuilderAction::ValenceH),
+        (Icon::Clean, "Clean", HelpTopic::CleanStructure, BuilderAction::Clean),
+        (Icon::Rebond, "Rebond", HelpTopic::RebondAndWeakBonds, BuilderAction::Rebond),
+        (
+            Icon::Symmetrize,
+            "Symmetrize",
+            HelpTopic::ReorientAndSymmetrize,
+            BuilderAction::Symmetrize,
+        ),
+        (
+            Icon::Orbit,
+            "Reorient",
+            HelpTopic::ReorientAndSymmetrize,
+            BuilderAction::Reorient,
+        ),
+        (
+            Icon::SelectClick,
+            "Centroid X",
+            HelpTopic::PlaceAtCentroid,
+            BuilderAction::CentroidX,
+        ),
+        (
+            Icon::Delete,
+            "Invert",
+            HelpTopic::DeleteAndInvertAtom,
+            BuilderAction::Invert,
+        ),
+        (Icon::Orbit, "Newman", HelpTopic::NewmanProjection, BuilderAction::Newman),
+    ];
 
-        let r_reo = icon_button(ui, Icon::Orbit, "Reorient", tint);
-        with_tip(&r_reo, ui, HelpTopic::ReorientAndSymmetrize, &mut state.help_ui);
-        if r_reo.clicked() && let Some(mut next) = state.active_molecule().cloned() {
-            reorient_principal_axes(&mut next);
-            state.apply_molecule_edit("Reorient Principal Axes", next);
-        }
+    let mut triggered: Option<BuilderAction> = None;
+    egui::Grid::new("builder_structure_actions_grid")
+        .spacing([5.0, 5.0])
+        .min_col_width(cell_w)
+        .show(ui, |ui| {
+            for (idx, (icon, label, topic, act)) in items.iter().enumerate() {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(cell_w, 26.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let r = Frame::new()
+                            .fill(tokens.element_bg)
+                            .stroke(Stroke::new(1.0, tokens.border_variant))
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(7, 4))
+                            .show(ui, |ui| {
+                                ui.set_width((cell_w - 16.0).max(60.0));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let (ir, _) = ui.allocate_exact_size(
+                                        egui::vec2(12.0, 12.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_icon(ui.painter(), ir, *icon, tokens.text_accent);
+                                    ui.label(RichText::new(*label).small().color(tokens.text));
+                                });
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if r.hovered() {
+                            ui.painter().rect_stroke(
+                                r.rect,
+                                4.0,
+                                Stroke::new(1.0, tokens.border_focused),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        with_tip(&r, ui, *topic, &mut state.help_ui);
+                        if r.clicked() {
+                            triggered = Some(*act);
+                        }
+                    },
+                );
+                if (idx + 1) % cols == 0 {
+                    ui.end_row();
+                }
+            }
+        });
 
-        let r4 = icon_button(ui, Icon::SelectClick, "Centroid X", tint);
-        with_tip(&r4, ui, HelpTopic::PlaceAtCentroid, &mut state.help_ui);
-        if r4.clicked() && let Some(mut next) = state.active_molecule().cloned() {
-            let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
-            place_centroid_dummy(&mut next, &sel);
-            state.apply_molecule_edit("Place Centroid Dummy", next);
+    if let Some(act) = triggered {
+        match act {
+            BuilderAction::ValenceH => state.add_valence_active(),
+            BuilderAction::Clean => state.clean_active(),
+            BuilderAction::Rebond => state.rebond_active(),
+            BuilderAction::Symmetrize => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    let pg = symmetrize_molecule(&mut next, SymmetryTolerance::Loose);
+                    state.apply_molecule_edit(&format!("Symmetrize ({})", pg.symbol), next);
+                }
+            }
+            BuilderAction::Reorient => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    reorient_principal_axes(&mut next);
+                    state.apply_molecule_edit("Reorient Principal Axes", next);
+                }
+            }
+            BuilderAction::CentroidX => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
+                    place_centroid_dummy(&mut next, &sel);
+                    state.apply_molecule_edit("Place Centroid Dummy", next);
+                }
+            }
+            BuilderAction::Invert => {
+                if let Some(mut next) = state.active_molecule().cloned() {
+                    let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
+                    invert_atoms(&mut next, &sel);
+                    state.apply_molecule_edit("Invert Coordinates", next);
+                }
+            }
+            BuilderAction::Newman => state.align_newman_projection(),
         }
-
-        let r5 = icon_button(ui, Icon::Delete, "Invert", tint);
-        with_tip(&r5, ui, HelpTopic::DeleteAndInvertAtom, &mut state.help_ui);
-        if r5.clicked() && let Some(mut next) = state.active_molecule().cloned() {
-            let sel: Vec<usize> = next.selection.atoms.iter().copied().collect();
-            invert_atoms(&mut next, &sel);
-            state.apply_molecule_edit("Invert Coordinates", next);
-        }
-
-        let r6 = icon_button(ui, Icon::Orbit, "Newman", tint);
-        with_tip(&r6, ui, HelpTopic::NewmanProjection, &mut state.help_ui);
-        if r6.clicked() {
-            state.align_newman_projection();
-        }
-    });
+    }
 }
 
 fn draw_inspector_panel(state: &mut WorkbenchState, ui: &mut Ui) {

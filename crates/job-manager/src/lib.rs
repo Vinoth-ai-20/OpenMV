@@ -1,16 +1,16 @@
 #![forbid(unsafe_code)]
 //! Subprocess lifecycle supervisor (`JobManager`) for external computational engines,
 //! Kubernetes (`kubectl`) batch jobs, Slurm (`sbatch`/`squeue`/`scancel`) HPC arrays,
-//! and multi-worker local parallel batches — featuring live `.log` tailing, JSON-RPC 2.0
+//! and multi-worker local parallel batches featuring live `.log` tailing, JSON-RPC 2.0
 //! live SCF/Opt event streaming (`OpenQC-RS`), and cross-platform cancellation.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,12 +22,15 @@ use thiserror::Error;
 use tracing::info;
 
 pub mod cluster;
+pub mod telemetry;
+
+use telemetry::{CompletedTelemetry, TelemetryFinalize, TelemetryHandle};
 
 use cluster::{
     ClusterCliConfig, ClusterPollUpdate, K8sClusterSpec, SlurmClusterSpec,
     build_kubernetes_job_yaml, build_slurm_sbatch_script, kubectl_apply_job, kubectl_delete_job,
-    sanitize_k8s_name, sbatch_submit_script, slurm_cancel_job, spawn_k8s_poller,
-    spawn_slurm_poller,
+    kubectl_pull_job_artifacts, sanitize_k8s_name, sbatch_submit_script, slurm_cancel_job,
+    spawn_k8s_poller, spawn_slurm_poller,
 };
 
 #[derive(Debug, Error)]
@@ -76,7 +79,10 @@ pub struct JobRecord {
     pub started_at: Instant,
     pub elapsed_secs: f64,
     pub scf_energies_ha: Vec<f64>,
+    pub opt_energies_ha: Vec<f64>,
     pub log_tail: Vec<String>,
+    pub live_lines: VecDeque<String>,
+    log_read_offset: u64,
 }
 
 enum RpcStreamEvent {
@@ -131,25 +137,151 @@ enum ActiveKind {
     },
 }
 
-#[derive(Default)]
+/// Completion event emitted after a non-blocking cluster Pod artifact pull finishes.
+#[derive(Debug, Clone)]
+pub struct ArtifactPullEvent {
+    pub job_id: u64,
+    pub copied_files: Vec<PathBuf>,
+    pub error: Option<String>,
+}
+
 pub struct JobManager {
     next_id: u64,
+    pub stream_revision: u64,
     pub jobs: Vec<JobRecord>,
     active: HashMap<u64, ActiveKind>,
+    telemetry_handles: HashMap<u64, TelemetryHandle>,
+    telemetry_tx: Sender<CompletedTelemetry>,
+    telemetry_rx: Receiver<CompletedTelemetry>,
+    newly_completed: Vec<u64>,
+    pull_tx: Sender<ArtifactPullEvent>,
+    pull_rx: Receiver<ArtifactPullEvent>,
+    pull_events: Vec<ArtifactPullEvent>,
+    pending_pulls: usize,
+}
+
+impl Default for JobManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl JobManager {
     #[must_use]
     pub fn new() -> Self {
+        let (pull_tx, pull_rx) = mpsc::channel();
+        let (telemetry_tx, telemetry_rx) = mpsc::channel();
         Self {
             next_id: 1,
+            stream_revision: 0,
             jobs: Vec::new(),
             active: HashMap::new(),
+            telemetry_handles: HashMap::new(),
+            telemetry_tx,
+            telemetry_rx,
+            newly_completed: Vec::new(),
+            pull_tx,
+            pull_rx,
+            pull_events: Vec::new(),
+            pending_pulls: 0,
         }
     }
 
+    /// Drains job IDs that transitioned to `JobStatus::Completed` since the last drain.
+    pub fn take_completed_jobs(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.newly_completed)
+    }
+
+    /// Drains finished background cluster artifact pull events since the last drain.
+    pub fn take_pull_events(&mut self) -> Vec<ArtifactPullEvent> {
+        std::mem::take(&mut self.pull_events)
+    }
+
+    /// Spawns a non-blocking `kubectl cp` pull for result artifacts belonging to a Kubernetes job.
+    pub fn pull_kubernetes_artifacts(
+        &mut self,
+        id: u64,
+        cli: ClusterCliConfig,
+    ) -> Result<(), JobError> {
+        let rec = self
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id)
+            .ok_or(JobError::NotFound(id))?;
+        let Some(namespace) = rec.backend.strip_prefix("k8s:").map(str::to_string) else {
+            return Err(JobError::ClusterCommand {
+                command: "kubectl cp".into(),
+                details: format!("job #{id} is not a Kubernetes cluster job"),
+            });
+        };
+        let Some(k8s_job_name) = rec.external_job_id.clone() else {
+            return Err(JobError::ClusterCommand {
+                command: "kubectl cp".into(),
+                details: format!("job #{id} has no Kubernetes job name"),
+            });
+        };
+
+        let mut candidates: Vec<String> = Vec::new();
+        let mut push_unique = |name: String| {
+            if !name.is_empty() && !candidates.iter().any(|c| c == &name) {
+                candidates.push(name);
+            }
+        };
+        if let Some(fname) = rec.output_path.file_name().and_then(|s| s.to_str()) {
+            push_unique(fname.to_string());
+        }
+        push_unique(format!("{}.fchk", rec.name));
+        push_unique(format!("{}.chk", rec.name));
+        push_unique(format!("{}.ochk", rec.name));
+        push_unique(format!("{}.esp", rec.name));
+        push_unique(format!("{}.cub", rec.name));
+        if let Some(fp) = &rec.fchk_path
+            && let Some(fname) = fp.file_name().and_then(|s| s.to_str())
+        {
+            push_unique(fname.to_string());
+        }
+        if let Some(cp) = &rec.checkpoint_path
+            && let Some(fname) = cp.file_name().and_then(|s| s.to_str())
+        {
+            push_unique(fname.to_string());
+        }
+
+        let work_dir = rec.work_dir.clone();
+        append_job_line(
+            rec,
+            format!("Pulling Kubernetes artifacts from pod for job '{k8s_job_name}'..."),
+        );
+
+        self.pending_pulls += 1;
+        let tx = self.pull_tx.clone();
+        let _ = thread::Builder::new()
+            .name(format!("openmv-k8s-pull-{k8s_job_name}"))
+            .spawn(move || {
+                let ev = match kubectl_pull_job_artifacts(
+                    &cli,
+                    &k8s_job_name,
+                    &namespace,
+                    &work_dir,
+                    &candidates,
+                ) {
+                    Ok(copied_files) => ArtifactPullEvent {
+                        job_id: id,
+                        copied_files,
+                        error: None,
+                    },
+                    Err(e) => ArtifactPullEvent {
+                        job_id: id,
+                        copied_files: Vec::new(),
+                        error: Some(e.to_string()),
+                    },
+                };
+                let _ = tx.send(ev);
+            });
+        Ok(())
+    }
+
     pub fn has_running_jobs(&self) -> bool {
-        !self.active.is_empty()
+        !self.active.is_empty() || self.pending_pulls > 0 || !self.telemetry_handles.is_empty()
     }
 
     /// Writes `input_contents` to `input_path`, launches `cmd`, redirects stdout/stderr to `cmd.stdout_log_path`,
@@ -179,6 +311,18 @@ impl JobManager {
         let engine_id = engine_id.into();
         info!(job_id = id, pid, engine = %engine_id, "Launched external calculation");
 
+        let requested_nproc = telemetry::parse_requested_nproc(input_contents);
+        let th = telemetry::spawn_job_telemetry_sampler(
+            id,
+            name.clone(),
+            engine_id.clone(),
+            "local".to_string(),
+            Some(pid),
+            requested_nproc,
+            self.telemetry_tx.clone(),
+        );
+        self.telemetry_handles.insert(id, th);
+
         self.jobs.push(JobRecord {
             id,
             name,
@@ -196,9 +340,13 @@ impl JobManager {
             started_at: Instant::now(),
             elapsed_secs: 0.0,
             scf_energies_ha: Vec::new(),
+            opt_energies_ha: Vec::new(),
             log_tail: Vec::new(),
+            live_lines: VecDeque::new(),
+            log_read_offset: 0,
         });
         self.active.insert(id, ActiveKind::Subprocess { child });
+        self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(id)
     }
 
@@ -279,6 +427,18 @@ impl JobManager {
         let name = name.into();
         info!(job_id = id, pid, engine = "openqc", "Launched OpenQC-RS JSON-RPC session");
 
+        let requested_nproc = telemetry::parse_requested_nproc(gjf_contents);
+        let th = telemetry::spawn_job_telemetry_sampler(
+            id,
+            name.clone(),
+            "openqc".to_string(),
+            "local-rpc".to_string(),
+            Some(pid),
+            requested_nproc,
+            self.telemetry_tx.clone(),
+        );
+        self.telemetry_handles.insert(id, th);
+
         self.jobs.push(JobRecord {
             id,
             name,
@@ -296,7 +456,10 @@ impl JobManager {
             started_at: Instant::now(),
             elapsed_secs: 0.0,
             scf_energies_ha: Vec::new(),
+            opt_energies_ha: Vec::new(),
             log_tail: vec!["Submitted via OpenQC-RS JSON-RPC 2.0...".into()],
+            live_lines: VecDeque::from(["Submitted via OpenQC-RS JSON-RPC 2.0...".into()]),
+            log_read_offset: 0,
         });
         self.active.insert(
             id,
@@ -308,6 +471,7 @@ impl JobManager {
                 finalized_by_rpc: None,
             },
         );
+        self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(id)
     }
 
@@ -395,10 +559,16 @@ impl JobManager {
             started_at: Instant::now(),
             elapsed_secs: 0.0,
             scf_energies_ha: Vec::new(),
+            opt_energies_ha: Vec::new(),
             log_tail: vec![
                 format!("Submitted Kubernetes job '{k8s_job_name}' in ns '{}'", resolved_spec.namespace),
                 format!("Manifest: {}", manifest_path.display()),
             ],
+            live_lines: VecDeque::from([
+                format!("Submitted Kubernetes job '{k8s_job_name}' in ns '{}'", resolved_spec.namespace),
+                format!("Manifest: {}", manifest_path.display()),
+            ]),
+            log_read_offset: 0,
         });
         self.active.insert(
             id,
@@ -410,6 +580,7 @@ impl JobManager {
                 rx,
             },
         );
+        self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(id)
     }
 
@@ -489,10 +660,16 @@ impl JobManager {
             started_at: Instant::now(),
             elapsed_secs: 0.0,
             scf_energies_ha: Vec::new(),
+            opt_energies_ha: Vec::new(),
             log_tail: vec![
                 format!("Submitted Slurm job #{slurm_job_id} on partition '{}'", resolved_spec.partition),
                 format!("Script: {}", script_path.display()),
             ],
+            live_lines: VecDeque::from([
+                format!("Submitted Slurm job #{slurm_job_id} on partition '{}'", resolved_spec.partition),
+                format!("Script: {}", script_path.display()),
+            ]),
+            log_read_offset: 0,
         });
         self.active.insert(
             id,
@@ -503,6 +680,7 @@ impl JobManager {
                 rx,
             },
         );
+        self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(id)
     }
 
@@ -650,18 +828,31 @@ impl JobManager {
             started_at: Instant::now(),
             elapsed_secs: 0.0,
             scf_energies_ha: Vec::new(),
+            opt_energies_ha: Vec::new(),
             log_tail: vec![format!("Started local parallel batch ({total} tasks on {worker_count} workers)...")],
+            live_lines: VecDeque::from([format!("Started local parallel batch ({total} tasks on {worker_count} workers)...")]),
+            log_read_offset: 0,
         });
         self.active.insert(
             id,
             ActiveKind::LocalParallel { stop_flag, rx },
         );
+        self.stream_revision = self.stream_revision.wrapping_add(1);
         Ok(id)
+    }
+
+    /// Polls running processes without blocking, refreshes incremental log tails + SCF/Opt energies,
+    /// and returns `true` if any job state, log stream, or pull event changed.
+    pub fn poll_updates_changed(&mut self) -> bool {
+        let before = self.stream_revision;
+        self.poll_updates();
+        self.stream_revision != before
     }
 
     /// Polls running processes without blocking and refreshes log tails + SCF energies.
     pub fn poll_updates(&mut self) {
         let mut finished: Vec<(u64, JobStatus)> = Vec::new();
+        let mut touched = false;
         for (&id, active) in &mut self.active {
             match active {
                 ActiveKind::Subprocess { child } => match child.try_wait() {
@@ -684,6 +875,7 @@ impl JobManager {
                     ..
                 } => {
                     while let Ok(ev) = rx.try_recv() {
+                        touched = true;
                         if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == id) {
                             match ev {
                                 RpcStreamEvent::ScfCycle {
@@ -693,12 +885,11 @@ impl JobManager {
                                     rms_dp,
                                 } => {
                                     rec.scf_energies_ha.push(energy_ha);
-                                    push_tail(
-                                        &mut rec.log_tail,
+                                    append_job_line(
+                                        rec,
                                         format!(
                                             "SCF Cycle {step:>3}: E = {energy_ha:18.12} Eh  dE={delta_e:10.3e}  RMS(dP)={rms_dp:9.2e}"
                                         ),
-                                        80,
                                     );
                                 }
                                 RpcStreamEvent::OptStep {
@@ -708,16 +899,16 @@ impl JobManager {
                                     rms_force,
                                     converged,
                                 } => {
-                                    push_tail(
-                                        &mut rec.log_tail,
+                                    rec.opt_energies_ha.push(energy_ha);
+                                    append_job_line(
+                                        rec,
                                         format!(
                                             "Opt Step {step:>3}: E = {energy_ha:16.10} Eh  MaxF={max_force:.6}  RMSF={rms_force:.6}  Conv={converged}"
                                         ),
-                                        80,
                                     );
                                 }
                                 RpcStreamEvent::InfoLine(line) => {
-                                    push_tail(&mut rec.log_tail, line, 80);
+                                    append_job_line(rec, line);
                                 }
                                 RpcStreamEvent::Finished {
                                     status,
@@ -754,16 +945,18 @@ impl JobManager {
                 | ActiveKind::Slurm { rx, .. }
                 | ActiveKind::LocalParallel { rx, .. } => {
                     while let Ok(upd) = rx.try_recv() {
+                        touched = true;
                         if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == id) {
                             rec.status = upd.status;
                             if upd.parallel_progress.is_some() {
                                 rec.parallel_progress = upd.parallel_progress;
                             }
                             if let Some(lines) = upd.log_lines {
+                                rec.live_lines = lines.iter().cloned().collect();
                                 rec.log_tail = lines;
                             }
                             if let Some(info) = upd.append_info {
-                                push_tail(&mut rec.log_tail, info, 80);
+                                append_job_line(rec, info);
                             }
                             if let Some(scf) = upd.scf_energies
                                 && !scf.is_empty()
@@ -780,6 +973,7 @@ impl JobManager {
         }
 
         for (id, st) in finished {
+            touched = true;
             match self.active.remove(&id) {
                 Some(ActiveKind::OpenQcRpc { mut child, mut stdin, .. }) => {
                     let _ = stdin.take();
@@ -795,16 +989,82 @@ impl JobManager {
             if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == id) {
                 rec.status = st;
                 rec.elapsed_secs = rec.started_at.elapsed().as_secs_f64();
+                if rec.backend == "local" {
+                    let _ = refresh_log_tail(rec, 80);
+                }
+                if let Some(th) = self.telemetry_handles.remove(&id) {
+                    th.stop_flag.store(true, Ordering::Relaxed);
+                    let status_label = match st {
+                        JobStatus::Completed => "Completed".to_string(),
+                        JobStatus::Failed(code) => format!("Failed (exit {code})"),
+                        JobStatus::Cancelled => "Cancelled".to_string(),
+                        JobStatus::Queued => "Queued".to_string(),
+                        JobStatus::Running => "Running".to_string(),
+                    };
+                    let _ = th.finish_tx.send(TelemetryFinalize {
+                        status_label,
+                        wall_secs: rec.elapsed_secs,
+                        pid: rec.pid,
+                    });
+                }
             }
+            if st == JobStatus::Completed {
+                self.newly_completed.push(id);
+            }
+        }
+
+        while let Ok(done) = self.telemetry_rx.try_recv() {
+            touched = true;
+            if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == done.job_id) {
+                if rec.backend == "local" || rec.backend == "local-rpc" || rec.output_path.exists() {
+                    telemetry::append_telemetry_lines_to_log(&rec.output_path, &done.lines);
+                }
+                for line in done.lines {
+                    append_job_line(rec, line);
+                }
+            }
+        }
+
+        while let Ok(ev) = self.pull_rx.try_recv() {
+            touched = true;
+            self.pending_pulls = self.pending_pulls.saturating_sub(1);
+            if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == ev.job_id) {
+                if let Some(ref err) = ev.error {
+                    append_job_line(rec, format!("Artifact pull failed: {err}"));
+                } else {
+                    for p in &ev.copied_files {
+                        match p.extension().and_then(|e| e.to_str()) {
+                            Some("fchk") => rec.fchk_path = Some(p.clone()),
+                            Some("chk" | "ochk") => rec.checkpoint_path = Some(p.clone()),
+                            Some("log" | "out") if !rec.output_path.exists() => {
+                                rec.output_path = p.clone();
+                                rec.log_read_offset = 0;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let _ = refresh_log_tail(rec, 80);
+                    append_job_line(
+                        rec,
+                        format!("Pulled {} artifact(s) from cluster pod.", ev.copied_files.len()),
+                    );
+                }
+            }
+            self.pull_events.push(ev);
         }
 
         for rec in &mut self.jobs {
             if matches!(rec.status, JobStatus::Running | JobStatus::Queued) {
                 rec.elapsed_secs = rec.started_at.elapsed().as_secs_f64();
             }
-            if rec.backend == "local" && (rec.status == JobStatus::Running || rec.log_tail.is_empty()) {
-                refresh_log_tail(rec, 80);
+            if rec.backend == "local" && (rec.status == JobStatus::Running || rec.log_tail.is_empty())
+                && refresh_log_tail(rec, 80)
+            {
+                touched = true;
             }
+        }
+        if touched {
+            self.stream_revision = self.stream_revision.wrapping_add(1);
         }
     }
 
@@ -876,19 +1136,35 @@ impl JobManager {
             rec.status = JobStatus::Cancelled;
             rec.elapsed_secs = rec.started_at.elapsed().as_secs_f64();
             if let Some(msg) = cancel_msg {
-                push_tail(&mut rec.log_tail, msg.into(), 80);
+                append_job_line(rec, msg.into());
             } else {
-                refresh_log_tail(rec, 80);
+                let _ = refresh_log_tail(rec, 80);
             }
+            if let Some(th) = self.telemetry_handles.remove(&id) {
+                th.stop_flag.store(true, Ordering::Relaxed);
+                let _ = th.finish_tx.send(TelemetryFinalize {
+                    status_label: "Cancelled".to_string(),
+                    wall_secs: rec.elapsed_secs,
+                    pid: rec.pid,
+                });
+            }
+            self.stream_revision = self.stream_revision.wrapping_add(1);
         }
         Ok(())
     }
 }
 
-fn push_tail(tail: &mut Vec<String>, line: String, max_lines: usize) {
-    tail.push(line);
-    if tail.len() > max_lines {
-        tail.remove(0);
+const MAX_TAIL_LINES: usize = 80;
+const MAX_LIVE_LINES: usize = 2_500;
+
+fn append_job_line(rec: &mut JobRecord, line: String) {
+    rec.live_lines.push_back(line.clone());
+    while rec.live_lines.len() > MAX_LIVE_LINES {
+        rec.live_lines.pop_front();
+    }
+    rec.log_tail.push(line);
+    if rec.log_tail.len() > MAX_TAIL_LINES {
+        rec.log_tail.remove(0);
     }
 }
 
@@ -1083,25 +1359,51 @@ pub(crate) fn extract_scf_energies_from_lines(lines: &[String]) -> Vec<f64> {
     lines.iter().filter_map(|l| parse_scf_energy_line(l)).collect()
 }
 
-fn refresh_log_tail(rec: &mut JobRecord, max_lines: usize) {
-    let Ok(file) = File::open(&rec.output_path) else {
-        return;
+fn refresh_log_tail(rec: &mut JobRecord, _max_lines: usize) -> bool {
+    let Ok(mut file) = File::open(&rec.output_path) else {
+        return false;
     };
-    let reader = BufReader::new(file);
-    let mut ring: Vec<String> = Vec::new();
-    let mut energies: Vec<f64> = Vec::new();
-
-    for line in reader.lines().map_while(Result::ok) {
-        if let Some(val) = parse_scf_energy_line(&line) {
-            energies.push(val);
-        }
-        ring.push(line);
-        if ring.len() > max_lines {
-            ring.remove(0);
-        }
+    let Ok(meta_len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if meta_len < rec.log_read_offset {
+        rec.log_read_offset = 0;
+        rec.log_tail.clear();
+        rec.live_lines.clear();
+        rec.scf_energies_ha.clear();
     }
-    rec.log_tail = ring;
-    rec.scf_energies_ha = energies;
+    if meta_len == rec.log_read_offset {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(rec.log_read_offset)).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return false;
+    }
+    let is_running = matches!(rec.status, JobStatus::Running | JobStatus::Queued);
+    let consume_len = if is_running {
+        match buf.iter().rposition(|&b| b == b'\n') {
+            Some(pos) => pos + 1,
+            None => return false,
+        }
+    } else {
+        buf.len()
+    };
+    rec.log_read_offset += consume_len as u64;
+
+    let text = String::from_utf8_lossy(&buf[..consume_len]);
+    let mut appended = false;
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r').to_string();
+        if let Some(val) = parse_scf_energy_line(&line) {
+            rec.scf_energies_ha.push(val);
+        }
+        append_job_line(rec, line);
+        appended = true;
+    }
+    appended
 }
 
 #[cfg(test)]
@@ -1353,12 +1655,12 @@ mod tests {
             Err(JobError::ClusterCommand { .. })
         ));
 
-        // Mock kubectl that succeeds apply, returns Complete JSON + SCF logs.
+        // Mock kubectl that succeeds apply, returns Complete JSON + SCF logs, and supports get pods + cp.
         let mock_kubectl = write_mock_script(
             &dir,
             "mock_kubectl",
-            "if \"%1\"==\"apply\" goto do_apply\r\nif \"%1\"==\"get\" goto do_get\r\nif \"%1\"==\"logs\" goto do_logs\r\nif \"%1\"==\"delete\" goto do_delete\r\nexit /b 1\r\n:do_apply\r\necho job.batch/water-k8s\r\nexit /b 0\r\n:do_get\r\necho {\"status\":{\"succeeded\":2,\"active\":0,\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}\r\nexit /b 0\r\n:do_logs\r\necho SCF Done:  E(RHF) =  -76.123456789 A.U.\r\nexit /b 0\r\n:do_delete\r\necho deleted > \"deleted_marker.txt\"\r\nexit /b 0",
-            "case \"$1\" in\n  apply) echo 'job.batch/water-k8s';;\n  get) echo '{\"status\":{\"succeeded\":2,\"active\":0,\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}';;\n  logs) echo 'SCF Done:  E(RHF) =  -76.123456789 A.U.';;\n  delete) echo deleted > deleted_marker.txt;;\nesac",
+            "if \"%1\"==\"apply\" goto do_apply\r\nif \"%1\"==\"get\" goto do_get\r\nif \"%1\"==\"logs\" goto do_logs\r\nif \"%1\"==\"cp\" goto do_cp\r\nif \"%1\"==\"delete\" goto do_delete\r\nexit /b 1\r\n:do_apply\r\necho job.batch/water-k8s\r\nexit /b 0\r\n:do_get\r\nif \"%2\"==\"pods\" (\r\n  echo {\"items\":[{\"metadata\":{\"name\":\"water-k8s-pod-0\"}}]}\r\n  exit /b 0\r\n)\r\necho {\"status\":{\"succeeded\":2,\"active\":0,\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}\r\nexit /b 0\r\n:do_logs\r\necho SCF Done:  E(RHF) =  -76.123456789 A.U.\r\nexit /b 0\r\n:do_cp\r\nif \"%3\"==\"water_k8s.fchk\" (\r\n  echo Water mock FCHK > \"%3\"\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n:do_delete\r\necho deleted > \"deleted_marker.txt\"\r\nexit /b 0",
+            "case \"$1\" in\n  apply) echo 'job.batch/water-k8s';;\n  get)\n    if [ \"$2\" = \"pods\" ]; then\n      echo '{\"items\":[{\"metadata\":{\"name\":\"water-k8s-pod-0\"}}]}'\n    else\n      echo '{\"status\":{\"succeeded\":2,\"active\":0,\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}'\n    fi\n    ;;\n  logs) echo 'SCF Done:  E(RHF) =  -76.123456789 A.U.';;\n  cp)\n    if [ \"$3\" = \"water_k8s.fchk\" ]; then\n      echo 'Water mock FCHK' > \"$3\"\n    else\n      exit 1\n    fi\n    ;;\n  delete) echo deleted > deleted_marker.txt;;\nesac",
         );
 
         let cli = ClusterCliConfig {
@@ -1370,7 +1672,7 @@ mod tests {
             ("water_k8s_task_0.gjf".into(), "# RHF/STO-3G".into()),
             ("water_k8s_task_1.gjf".into(), "# RHF/STO-3G".into()),
         ];
-        let k8s_id = mgr.submit_kubernetes_job(&k_spec, dir.join("k8s_run"), &tasks, cli).unwrap();
+        let k8s_id = mgr.submit_kubernetes_job(&k_spec, dir.join("k8s_run"), &tasks, cli.clone()).unwrap();
         for _ in 0..50 {
             mgr.poll_updates();
             if mgr.jobs.iter().find(|j| j.id == k8s_id).unwrap().status == JobStatus::Completed {
@@ -1383,6 +1685,22 @@ mod tests {
         assert_eq!(krec.external_job_id.as_deref(), Some("water-k8s"));
         assert_eq!(krec.parallel_progress, Some((2, 2)));
         assert!(!krec.scf_energies_ha.is_empty());
+        assert_eq!(mgr.take_completed_jobs(), vec![k8s_id]);
+
+        mgr.pull_kubernetes_artifacts(k8s_id, cli).unwrap();
+        let mut pulled = Vec::new();
+        for _ in 0..50 {
+            mgr.poll_updates();
+            pulled.extend(mgr.take_pull_events());
+            if !pulled.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(pulled.len(), 1);
+        assert!(pulled[0].error.is_none());
+        let krec = mgr.jobs.iter().find(|j| j.id == k8s_id).unwrap();
+        assert!(krec.fchk_path.as_ref().is_some_and(|p| p.exists()));
 
         // Mock Slurm that submits (sbatch -> 424242), stays PENDING while squeue runs, and cancels via scancel.
         let scancel_marker = dir.join("scanceled.txt");
@@ -1492,6 +1810,70 @@ mod tests {
         assert_eq!(rec.status, JobStatus::Completed);
         assert_eq!(rec.parallel_progress, Some((4, 4)));
         assert!(!mgr.has_running_jobs());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incremental_log_tail_reads_appended_chunks_and_detects_truncation() {
+        let dir = unique_temp_dir("inc_tail");
+        fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("stream.log");
+        fs::write(&log_path, "Line 1\nSCF Done: E(RHF) = -76.100 A.U.\n").unwrap();
+
+        let mut rec = JobRecord {
+            id: 1,
+            name: "stream".into(),
+            engine_id: "gaussian".into(),
+            backend: "local".into(),
+            external_job_id: None,
+            parallel_progress: None,
+            work_dir: dir.clone(),
+            input_path: dir.join("stream.gjf"),
+            output_path: log_path.clone(),
+            checkpoint_path: None,
+            fchk_path: None,
+            pid: None,
+            status: JobStatus::Running,
+            started_at: Instant::now(),
+            elapsed_secs: 0.0,
+            scf_energies_ha: Vec::new(),
+            opt_energies_ha: Vec::new(),
+            log_tail: Vec::new(),
+            live_lines: VecDeque::new(),
+            log_read_offset: 0,
+        };
+
+        assert!(refresh_log_tail(&mut rec, 80));
+        assert_eq!(rec.live_lines.len(), 2);
+        assert_eq!(rec.scf_energies_ha, vec![-76.1]);
+        assert!(!refresh_log_tail(&mut rec, 80));
+
+        // Append partial line without newline first -> should wait until newline while Running.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap()
+            .write_all(b"SCF Done: E(RHF) = -76.200")
+            .unwrap();
+        assert!(!refresh_log_tail(&mut rec, 80));
+
+        // Complete the line -> incremental seek picks up only line 3!
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap()
+            .write_all(b" A.U.\n")
+            .unwrap();
+        assert!(refresh_log_tail(&mut rec, 80));
+        assert_eq!(rec.live_lines.len(), 3);
+        assert_eq!(rec.scf_energies_ha, vec![-76.1, -76.2]);
+
+        // Truncate/reset file -> offset resets cleanly and reloads new content.
+        fs::write(&log_path, "Restarted line\n").unwrap();
+        assert!(refresh_log_tail(&mut rec, 80));
+        assert_eq!(rec.live_lines.len(), 1);
+        assert_eq!(rec.live_lines[0], "Restarted line");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

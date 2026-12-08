@@ -121,12 +121,222 @@ impl ZedTokens {
         }
     }
 
+    /// Nord Arctic slate dark palette.
+    #[must_use]
+    pub fn nord() -> Self {
+        Self {
+            name: "Nord".to_string(),
+            dark_mode: true,
+            background: hex_rgba("#2e3440ff").unwrap(),
+            panel_bg: hex_rgba("#292e39ff").unwrap(),
+            elevated_surface_bg: hex_rgba("#3b4252ff").unwrap(),
+            tab_bar_bg: hex_rgba("#292e39ff").unwrap(),
+            tab_inactive_bg: hex_rgba("#2e3440ff").unwrap(),
+            tab_active_bg: hex_rgba("#3b4252ff").unwrap(),
+            toolbar_bg: hex_rgba("#242933ff").unwrap(),
+            viewport_bg_rgb: [0.141, 0.161, 0.200],
+            border: hex_rgba("#4c566aff").unwrap(),
+            border_variant: hex_rgba("#3b4252ff").unwrap(),
+            border_focused: hex_rgba("#88c0d0ff").unwrap(),
+            border_selected: hex_rgba("#364e62ff").unwrap(),
+            element_bg: hex_rgba("#3b4252ff").unwrap(),
+            element_hover: hex_rgba("#434c5eff").unwrap(),
+            element_active: hex_rgba("#4c566aff").unwrap(),
+            element_selected: hex_rgba("#434c5eff").unwrap(),
+            text: hex_rgba("#eceff4ff").unwrap(),
+            text_muted: hex_rgba("#aeb8c9ff").unwrap(),
+            text_placeholder: hex_rgba("#7b88a1ff").unwrap(),
+            text_accent: hex_rgba("#88c0d0ff").unwrap(),
+            search_match_bg: hex_rgba("#88c0d055").unwrap(),
+            search_active_match_bg: hex_rgba("#ebcb8b55").unwrap(),
+            status_success: hex_rgba("#a3be8cff").unwrap(),
+            status_warning: hex_rgba("#ebcb8bff").unwrap(),
+            status_error: hex_rgba("#bf616aff").unwrap(),
+        }
+    }
+
+    /// Dracula high-contrast charcoal & violet palette.
+    #[must_use]
+    pub fn dracula() -> Self {
+        Self {
+            name: "Dracula".to_string(),
+            dark_mode: true,
+            background: hex_rgba("#282a36ff").unwrap(),
+            panel_bg: hex_rgba("#21222cff").unwrap(),
+            elevated_surface_bg: hex_rgba("#2d303eff").unwrap(),
+            tab_bar_bg: hex_rgba("#21222cff").unwrap(),
+            tab_inactive_bg: hex_rgba("#21222cff").unwrap(),
+            tab_active_bg: hex_rgba("#282a36ff").unwrap(),
+            toolbar_bg: hex_rgba("#1b1c24ff").unwrap(),
+            viewport_bg_rgb: [0.106, 0.110, 0.141],
+            border: hex_rgba("#44475aff").unwrap(),
+            border_variant: hex_rgba("#343746ff").unwrap(),
+            border_focused: hex_rgba("#bd93f9ff").unwrap(),
+            border_selected: hex_rgba("#3c325bff").unwrap(),
+            element_bg: hex_rgba("#313443ff").unwrap(),
+            element_hover: hex_rgba("#3b3f51ff").unwrap(),
+            element_active: hex_rgba("#44475aff").unwrap(),
+            element_selected: hex_rgba("#44475aff").unwrap(),
+            text: hex_rgba("#f8f8f2ff").unwrap(),
+            text_muted: hex_rgba("#adb5d1ff").unwrap(),
+            text_placeholder: hex_rgba("#6272a4ff").unwrap(),
+            text_accent: hex_rgba("#bd93f9ff").unwrap(),
+            search_match_bg: hex_rgba("#bd93f955").unwrap(),
+            search_active_match_bg: hex_rgba("#ffb86c55").unwrap(),
+            status_success: hex_rgba("#50fa7bff").unwrap(),
+            status_warning: hex_rgba("#ffb86cff").unwrap(),
+            status_error: hex_rgba("#ff5555ff").unwrap(),
+        }
+    }
+
+    /// Gruvbox Dark warm retro espresso palette.
+    #[must_use]
+    pub fn gruvbox_dark() -> Self {
+        Self {
+            name: "Gruvbox Dark".to_string(),
+            dark_mode: true,
+            background: hex_rgba("#282828ff").unwrap(),
+            panel_bg: hex_rgba("#1d2021ff").unwrap(),
+            elevated_surface_bg: hex_rgba("#32302fff").unwrap(),
+            tab_bar_bg: hex_rgba("#1d2021ff").unwrap(),
+            tab_inactive_bg: hex_rgba("#282828ff").unwrap(),
+            tab_active_bg: hex_rgba("#32302fff").unwrap(),
+            toolbar_bg: hex_rgba("#1b1d1eff").unwrap(),
+            viewport_bg_rgb: [0.106, 0.114, 0.118],
+            border: hex_rgba("#504945ff").unwrap(),
+            border_variant: hex_rgba("#3c3836ff").unwrap(),
+            border_focused: hex_rgba("#fabd2fff").unwrap(),
+            border_selected: hex_rgba("#4d3f22ff").unwrap(),
+            element_bg: hex_rgba("#32302fff").unwrap(),
+            element_hover: hex_rgba("#3c3836ff").unwrap(),
+            element_active: hex_rgba("#504945ff").unwrap(),
+            element_selected: hex_rgba("#504945ff").unwrap(),
+            text: hex_rgba("#ebdbb2ff").unwrap(),
+            text_muted: hex_rgba("#bdae93ff").unwrap(),
+            text_placeholder: hex_rgba("#928374ff").unwrap(),
+            text_accent: hex_rgba("#fabd2fff").unwrap(),
+            search_match_bg: hex_rgba("#fabd2f55").unwrap(),
+            search_active_match_bg: hex_rgba("#fe801955").unwrap(),
+            status_success: hex_rgba("#b8bb26ff").unwrap(),
+            status_warning: hex_rgba("#fabd2fff").unwrap(),
+            status_error: hex_rgba("#fb4934ff").unwrap(),
+        }
+    }
+
+    /// Solarized Dark precision deep-teal palette.
+    #[must_use]
+    pub fn solarized_dark() -> Self {
+        Self {
+            name: "Solarized Dark".to_string(),
+            dark_mode: true,
+            background: hex_rgba("#002b36ff").unwrap(),
+            panel_bg: hex_rgba("#00212bff").unwrap(),
+            elevated_surface_bg: hex_rgba("#073642ff").unwrap(),
+            tab_bar_bg: hex_rgba("#00212bff").unwrap(),
+            tab_inactive_bg: hex_rgba("#002b36ff").unwrap(),
+            tab_active_bg: hex_rgba("#073642ff").unwrap(),
+            toolbar_bg: hex_rgba("#001b23ff").unwrap(),
+            viewport_bg_rgb: [0.000, 0.106, 0.137],
+            border: hex_rgba("#1e4c58ff").unwrap(),
+            border_variant: hex_rgba("#0c3d49ff").unwrap(),
+            border_focused: hex_rgba("#268bd2ff").unwrap(),
+            border_selected: hex_rgba("#10465fff").unwrap(),
+            element_bg: hex_rgba("#073642ff").unwrap(),
+            element_hover: hex_rgba("#0e4756ff").unwrap(),
+            element_active: hex_rgba("#185767ff").unwrap(),
+            element_selected: hex_rgba("#185767ff").unwrap(),
+            text: hex_rgba("#eee8d5ff").unwrap(),
+            text_muted: hex_rgba("#93a1a1ff").unwrap(),
+            text_placeholder: hex_rgba("#657b83ff").unwrap(),
+            text_accent: hex_rgba("#2aa198ff").unwrap(),
+            search_match_bg: hex_rgba("#268bd255").unwrap(),
+            search_active_match_bg: hex_rgba("#b5890055").unwrap(),
+            status_success: hex_rgba("#859900ff").unwrap(),
+            status_warning: hex_rgba("#b58900ff").unwrap(),
+            status_error: hex_rgba("#dc322fff").unwrap(),
+        }
+    }
+
+    /// Solarized Light scientific cream palette.
+    #[must_use]
+    pub fn solarized_light() -> Self {
+        Self {
+            name: "Solarized Light".to_string(),
+            dark_mode: false,
+            background: hex_rgba("#eee8d5ff").unwrap(),
+            panel_bg: hex_rgba("#f5efdcff").unwrap(),
+            elevated_surface_bg: hex_rgba("#fdf6e3ff").unwrap(),
+            tab_bar_bg: hex_rgba("#eee8d5ff").unwrap(),
+            tab_inactive_bg: hex_rgba("#e5decaff").unwrap(),
+            tab_active_bg: hex_rgba("#fdf6e3ff").unwrap(),
+            toolbar_bg: hex_rgba("#fdf6e3ff").unwrap(),
+            viewport_bg_rgb: [0.992, 0.965, 0.890],
+            border: hex_rgba("#cbc4b1ff").unwrap(),
+            border_variant: hex_rgba("#ddd6c3ff").unwrap(),
+            border_focused: hex_rgba("#268bd2ff").unwrap(),
+            border_selected: hex_rgba("#cfe4f5ff").unwrap(),
+            element_bg: hex_rgba("#e8e1ceff").unwrap(),
+            element_hover: hex_rgba("#dcd5c1ff").unwrap(),
+            element_active: hex_rgba("#cbc4b1ff").unwrap(),
+            element_selected: hex_rgba("#cfe4f5ff").unwrap(),
+            text: hex_rgba("#073642ff").unwrap(),
+            text_muted: hex_rgba("#586e75ff").unwrap(),
+            text_placeholder: hex_rgba("#839496ff").unwrap(),
+            text_accent: hex_rgba("#268bd2ff").unwrap(),
+            search_match_bg: hex_rgba("#268bd233").unwrap(),
+            search_active_match_bg: hex_rgba("#b5890044").unwrap(),
+            status_success: hex_rgba("#6c8e00ff").unwrap(),
+            status_warning: hex_rgba("#b58900ff").unwrap(),
+            status_error: hex_rgba("#dc322fff").unwrap(),
+        }
+    }
+
+    /// Catppuccin Mocha modern midnight pastel palette.
+    #[must_use]
+    pub fn catppuccin_mocha() -> Self {
+        Self {
+            name: "Catppuccin Mocha".to_string(),
+            dark_mode: true,
+            background: hex_rgba("#1e1e2eff").unwrap(),
+            panel_bg: hex_rgba("#181825ff").unwrap(),
+            elevated_surface_bg: hex_rgba("#252538ff").unwrap(),
+            tab_bar_bg: hex_rgba("#181825ff").unwrap(),
+            tab_inactive_bg: hex_rgba("#181825ff").unwrap(),
+            tab_active_bg: hex_rgba("#1e1e2eff").unwrap(),
+            toolbar_bg: hex_rgba("#11111bff").unwrap(),
+            viewport_bg_rgb: [0.067, 0.067, 0.106],
+            border: hex_rgba("#45475aff").unwrap(),
+            border_variant: hex_rgba("#313244ff").unwrap(),
+            border_focused: hex_rgba("#89b4faff").unwrap(),
+            border_selected: hex_rgba("#2a3656ff").unwrap(),
+            element_bg: hex_rgba("#2a2b3dff").unwrap(),
+            element_hover: hex_rgba("#313244ff").unwrap(),
+            element_active: hex_rgba("#45475aff").unwrap(),
+            element_selected: hex_rgba("#313244ff").unwrap(),
+            text: hex_rgba("#cdd6f4ff").unwrap(),
+            text_muted: hex_rgba("#a6adc8ff").unwrap(),
+            text_placeholder: hex_rgba("#6c7086ff").unwrap(),
+            text_accent: hex_rgba("#89b4faff").unwrap(),
+            search_match_bg: hex_rgba("#89b4fa55").unwrap(),
+            search_active_match_bg: hex_rgba("#fab38755").unwrap(),
+            status_success: hex_rgba("#a6e3a1ff").unwrap(),
+            status_warning: hex_rgba("#f9e2afff").unwrap(),
+            status_error: hex_rgba("#f38ba8ff").unwrap(),
+        }
+    }
+
     /// Resolves tokens from `ThemeMode` and an optional Zed `.json` theme file path.
     #[must_use]
     pub fn resolve(mode: ThemeMode, custom_path: Option<&str>) -> Self {
         match mode {
             ThemeMode::OneDark => Self::one_dark(),
             ThemeMode::OneLight => Self::one_light(),
+            ThemeMode::Nord => Self::nord(),
+            ThemeMode::Dracula => Self::dracula(),
+            ThemeMode::GruvboxDark => Self::gruvbox_dark(),
+            ThemeMode::SolarizedDark => Self::solarized_dark(),
+            ThemeMode::SolarizedLight => Self::solarized_light(),
+            ThemeMode::CatppuccinMocha => Self::catppuccin_mocha(),
             ThemeMode::CustomJson => custom_path
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|raw| Self::from_zed_json(&raw, true).ok())
@@ -444,5 +654,12 @@ mod tests {
         let light = ZedTokens::one_light();
         assert!(!light.dark_mode);
         assert_ne!(light.panel_bg, ZedTokens::one_dark().panel_bg);
+
+        for mode in ThemeMode::BUILTIN {
+            let t = ZedTokens::resolve(mode, None);
+            assert_eq!(t.name, mode.label());
+        }
+        assert!(!ZedTokens::resolve(ThemeMode::SolarizedLight, None).dark_mode);
+        assert!(ZedTokens::resolve(ThemeMode::CatppuccinMocha, None).dark_mode);
     }
 }

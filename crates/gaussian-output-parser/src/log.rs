@@ -162,6 +162,10 @@ pub fn parse_log_reader<R: BufRead>(mut reader: R, name: &str) -> Result<Gaussia
     while next_line_reusing(&mut reader, &mut line)? {
         let trimmed = line.trim();
 
+        if route.is_none() && frames.is_empty() && trimmed.contains("O   R   C   A") {
+            return crate::orca::parse_orca_out_reader(reader, name, Some(&line));
+        }
+
         if route.is_none() && trimmed.starts_with('#') {
             route = Some(trimmed.to_string());
             continue;

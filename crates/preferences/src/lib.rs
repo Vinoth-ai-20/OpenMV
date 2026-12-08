@@ -22,7 +22,55 @@ pub enum ThemeMode {
     #[default]
     OneDark,
     OneLight,
+    Nord,
+    Dracula,
+    GruvboxDark,
+    SolarizedDark,
+    SolarizedLight,
+    CatppuccinMocha,
     CustomJson,
+}
+
+impl ThemeMode {
+    pub const BUILTIN: [Self; 8] = [
+        Self::OneDark,
+        Self::OneLight,
+        Self::Nord,
+        Self::Dracula,
+        Self::GruvboxDark,
+        Self::SolarizedDark,
+        Self::SolarizedLight,
+        Self::CatppuccinMocha,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OneDark => "One Dark",
+            Self::OneLight => "One Light",
+            Self::Nord => "Nord",
+            Self::Dracula => "Dracula",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::SolarizedLight => "Solarized Light",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CustomJson => "Custom Zed JSON",
+        }
+    }
+
+    #[must_use]
+    pub const fn next_builtin(self) -> Self {
+        match self {
+            Self::OneDark => Self::OneLight,
+            Self::OneLight => Self::Nord,
+            Self::Nord => Self::Dracula,
+            Self::Dracula => Self::GruvboxDark,
+            Self::GruvboxDark => Self::SolarizedDark,
+            Self::SolarizedDark => Self::SolarizedLight,
+            Self::SolarizedLight => Self::CatppuccinMocha,
+            Self::CatppuccinMocha | Self::CustomJson => Self::OneDark,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

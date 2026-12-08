@@ -649,6 +649,11 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 }
                 ui.separator();
                 ui.menu_button("Show Molecule Groups", |ui| {
+                    ui.label(
+                        RichText::new("G# = Molecule Group | M# = Frame (Click to open new tab)")
+                            .small()
+                            .color(tokens.text_muted),
+                    );
                     if icon_button(ui, Icon::PeriodicTable, "All Groups (Open Builder)", tint).clicked() {
                         ui.close();
                         app.focus_or_open_tab(DockTab::BuilderPalette);
@@ -658,13 +663,24 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                         app.focus_or_open_tab(DockTab::MoleculeGroupTable);
                     }
                     ui.separator();
-                    for i in 0..app.state.project.groups.len() {
-                        let name = &app.state.project.groups[i].name;
+                    let groups_info: Vec<(usize, String, usize)> = app
+                        .state
+                        .project
+                        .groups
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| (i, g.name.clone(), g.frames.len()))
+                        .collect();
+                    for (i, name, frames_len) in groups_info {
                         let active = i == app.state.project.active_group_index;
-                        if ui.selectable_label(active, format!("G{}: {name}", i + 1)).clicked() {
+                        let lbl = if frames_len > 1 {
+                            format!("G{}: {name} ({frames_len}M)", i + 1)
+                        } else {
+                            format!("G{}: {name}", i + 1)
+                        };
+                        if ui.selectable_label(active, lbl).clicked() {
                             ui.close();
-                            app.state.project.active_group_index = i;
-                            app.state.fit_all_cameras();
+                            app.open_group_in_new_tab(i);
                         }
                     }
                 });
@@ -759,7 +775,7 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
                 if icon_button(ui, Icon::PeriodicTable, "About OpenMV...", tint).clicked() {
                     ui.close();
                     app.state.status_message =
-                        "OpenMV (MIT) — Open-Source Molecular Workbench & External QC Visualizer".into();
+                        "OpenMV (MIT) - Open-Source Molecular Workbench & External QC Visualizer".into();
                 }
             });
 
@@ -798,12 +814,9 @@ pub fn draw_menu_bar(ui: &mut egui::Ui, frame: &eframe::Frame, app: &mut Workben
             zed_breadcrumb(ui, &tokens, &segs);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let theme_lbl = if tokens.dark_mode {
-                    "One Dark"
-                } else {
-                    "One Light"
-                };
-                let r_theme = zed_icon_pill(ui, &tokens, false, Icon::ThemeToggle, theme_lbl);
+                let theme_lbl = tokens.name.as_str();
+                let r_theme = zed_icon_pill(ui, &tokens, false, Icon::ThemeToggle, theme_lbl)
+                    .on_hover_text("Click to cycle built-in themes (more in Preferences)");
                 with_tip(&r_theme, ui, HelpTopic::ViewOptions, &mut app.state.help_ui);
                 if r_theme.clicked() {
                     app.state.toggle_theme();

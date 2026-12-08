@@ -354,7 +354,7 @@ pub fn parse_fchk<R: BufRead>(mut reader: R) -> Result<FchkData, FchkError> {
 }
 
 #[inline]
-fn parse_fortran_f64(tok: &str) -> Option<f64> {
+pub(crate) fn parse_fortran_f64(tok: &str) -> Option<f64> {
     if !tok.as_bytes().iter().any(|&b| b == b'D' || b == b'd') {
         tok.parse::<f64>().ok()
     } else {

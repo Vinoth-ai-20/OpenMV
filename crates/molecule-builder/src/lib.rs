@@ -259,4 +259,54 @@ mod tests {
         assert_eq!(added, 6);
         assert_eq!(mol.atoms.len(), 8);
     }
+
+    #[test]
+    fn biological_nucleobase_templates_have_accurate_stoichiometry() {
+        let templates = built_in_templates();
+        let count_el = |id: &str, el: Element| {
+            let tpl = templates.iter().find(|t| t.id == id).unwrap();
+            tpl.atoms.iter().filter(|(e, _)| *e == el).count()
+        };
+        let total_atoms = |id: &str| templates.iter().find(|t| t.id == id).unwrap().atoms.len();
+        let total_bonds = |id: &str| templates.iter().find(|t| t.id == id).unwrap().bonds.len();
+
+        // Adenine: C5 H5 N5 (15 atoms, bicyclic purine = 16 bonds)
+        assert_eq!(total_atoms("bio_da"), 15);
+        assert_eq!(count_el("bio_da", Element::C), 5);
+        assert_eq!(count_el("bio_da", Element::N), 5);
+        assert_eq!(count_el("bio_da", Element::H), 5);
+        assert_eq!(total_bonds("bio_da"), 16);
+
+        // Guanine: C5 H5 N5 O (16 atoms, bicyclic purine = 17 bonds)
+        assert_eq!(total_atoms("bio_dg"), 16);
+        assert_eq!(count_el("bio_dg", Element::C), 5);
+        assert_eq!(count_el("bio_dg", Element::N), 5);
+        assert_eq!(count_el("bio_dg", Element::O), 1);
+        assert_eq!(count_el("bio_dg", Element::H), 5);
+        assert_eq!(total_bonds("bio_dg"), 17);
+
+        // Cytosine: C4 H5 N3 O (13 atoms, 13 bonds)
+        assert_eq!(total_atoms("bio_dc"), 13);
+        assert_eq!(count_el("bio_dc", Element::C), 4);
+        assert_eq!(count_el("bio_dc", Element::N), 3);
+        assert_eq!(count_el("bio_dc", Element::O), 1);
+        assert_eq!(count_el("bio_dc", Element::H), 5);
+        assert_eq!(total_bonds("bio_dc"), 13);
+
+        // Thymine: C5 H6 N2 O2 (15 atoms, 15 bonds)
+        assert_eq!(total_atoms("bio_dt"), 15);
+        assert_eq!(count_el("bio_dt", Element::C), 5);
+        assert_eq!(count_el("bio_dt", Element::N), 2);
+        assert_eq!(count_el("bio_dt", Element::O), 2);
+        assert_eq!(count_el("bio_dt", Element::H), 6);
+        assert_eq!(total_bonds("bio_dt"), 15);
+
+        // Uracil: C4 H4 N2 O2 (12 atoms, 12 bonds)
+        assert_eq!(total_atoms("bio_ru"), 12);
+        assert_eq!(count_el("bio_ru", Element::C), 4);
+        assert_eq!(count_el("bio_ru", Element::N), 2);
+        assert_eq!(count_el("bio_ru", Element::O), 2);
+        assert_eq!(count_el("bio_ru", Element::H), 4);
+        assert_eq!(total_bonds("bio_ru"), 12);
+    }
 }

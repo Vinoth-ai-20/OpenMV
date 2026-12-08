@@ -78,12 +78,39 @@ jobs:
           fi
           tar -czf "dist/openmv-${{ github.ref_name }}-${{ matrix.asset_label }}.tar.gz" -C dist "openmv-${{ matrix.asset_label }}"
 
+      - name: Package Linux DEB
+        if: runner.os == 'Linux'
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          case "$VER" in [0-9]*) ;; *) VER="0.2.0" ;; esac
+          deb_root="dist/deb_pkg"
+          mkdir -p "$deb_root/DEBIAN" "$deb_root/usr/bin" "$deb_root/usr/share/applications" "$deb_root/usr/share/doc/openmv"
+          cp "target/${{ matrix.target }}/release/openmv" "$deb_root/usr/bin/openmv"
+          chmod 755 "$deb_root/usr/bin/openmv"
+          cp packaging/linux/openmv.desktop "$deb_root/usr/share/applications/openmv.desktop"
+          cp LICENSE "$deb_root/usr/share/doc/openmv/copyright"
+          printf "Package: openmv\nVersion: %s\nSection: science\nPriority: optional\nArchitecture: amd64\nMaintainer: OpenMV Contributors\nDescription: Open-Source Molecular Modelling & Visualization Workbench\n" "$VER" > "$deb_root/DEBIAN/control"
+          dpkg-deb --build "$deb_root" "dist/openmv-${{ github.ref_name }}-${{ matrix.asset_label }}.deb"
+
+      - name: Package macOS App & DMG
+        if: runner.os == 'macOS'
+        run: |
+          app_stage="dist/dmg_stage/OpenMV.app"
+          mkdir -p "$app_stage/Contents/MacOS" "$app_stage/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/openmv" "$app_stage/Contents/MacOS/openmv"
+          chmod +x "$app_stage/Contents/MacOS/openmv"
+          cp packaging/macos/Info.plist "$app_stage/Contents/Info.plist"
+          ln -s /Applications dist/dmg_stage/Applications
+          hdiutil create -volname "OpenMV" -srcfolder dist/dmg_stage -ov -format UDZO "dist/openmv-${{ github.ref_name }}-${{ matrix.asset_label }}.dmg"
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.asset_label }}
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.deb
+            dist/*.dmg
 
   publish-release:
     name: Publish GitHub Release
@@ -99,7 +126,9 @@ jobs:
       - name: Generate SHA256 checksums
         run: |
           cd artifacts
-          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          shopt -s nullglob
+          files=(*.zip *.tar.gz *.deb *.dmg)
+          sha256sum "${files[@]}" > SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
