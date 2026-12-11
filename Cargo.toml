@@ -32,7 +32,7 @@ license = "MIT"
 
 [workspace.dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "clipboard", "x11", "wayland"] }
 egui = "0.37.0"
 egui_dock = { version = "0.22.0", features = ["serde"] }
 egui_extras = "0.37.0"

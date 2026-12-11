@@ -50,7 +50,7 @@ impl Default for CalcSetupUiState {
             .to_string_lossy()
             .into_owned();
         let mut spec = GaussianJobSpec::default();
-        spec.link0.mem = Some("2GB".into());
+        spec.link0.mem = Some("512MB".into());
         spec.link0.nprocshared = Some(4);
         Self {
             subtab: SetupSubTab::JobType,
@@ -973,12 +973,24 @@ fn draw_link0_title_tab(ui: &mut Ui, state: &mut WorkbenchState) {
             ui.end_row();
 
             ui.label("%mem=");
-            if ui
-                .add(egui::TextEdit::singleline(&mut mem).desired_width(120.0))
-                .changed()
-            {
-                l0.mem = (!mem.trim().is_empty()).then_some(mem);
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut mem)
+                            .desired_width(110.0)
+                            .hint_text("512MB"),
+                    )
+                    .on_hover_text("Include unit (e.g. 512MB, 1GB). 32-bit G09W requires < 1.5GB; bare numbers mean 8-byte words.")
+                    .changed()
+                {
+                    l0.mem = (!mem.trim().is_empty()).then_some(mem);
+                }
+                ui.label(
+                    RichText::new("e.g. 512MB, 1GB")
+                        .small()
+                        .color(Color32::GRAY),
+                );
+            });
             ui.end_row();
 
             ui.label("%nprocshared=");

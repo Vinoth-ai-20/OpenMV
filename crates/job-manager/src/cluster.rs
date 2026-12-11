@@ -149,7 +149,7 @@ fn engine_shell_invocation(engine_id: &str, input_rel: &str, output_rel: &str) -
     match engine_id {
         "gaussian" => format!("g16 < {input_rel} > {output_rel}"),
         "orca" => format!("orca {input_rel} > {output_rel}"),
-        _ => format!("openqc --input {input_rel} --output {output_rel}"),
+        _ => format!("openqc run {input_rel} --log {output_rel}"),
     }
 }
 
@@ -286,7 +286,7 @@ pub fn build_slurm_sbatch_script(spec: &SlurmClusterSpec) -> String {
         let cmd = match spec.engine_id.as_str() {
             "gaussian" => format!("g16 < {in_tpl} > {out_tpl}"),
             "orca" => format!("orca {in_tpl} > {out_tpl}"),
-            _ => format!("srun openqc --input {in_tpl} --output {out_tpl}"),
+            _ => format!("srun openqc run {in_tpl} --log {out_tpl}"),
         };
         (
             format!("#SBATCH --array=0-{}%{max_concurrent}\n", task_count - 1),
@@ -299,7 +299,7 @@ pub fn build_slurm_sbatch_script(spec: &SlurmClusterSpec) -> String {
         let cmd = match spec.engine_id.as_str() {
             "gaussian" => format!("g16 < {in_file} > {out_file}"),
             "orca" => format!("orca {in_file} > {out_file}"),
-            _ => format!("srun openqc --input {in_file} --output {out_file}"),
+            _ => format!("srun openqc run {in_file} --log {out_file}"),
         };
         (
             String::new(),

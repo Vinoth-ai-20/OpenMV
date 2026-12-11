@@ -82,6 +82,73 @@ impl Default for PreparedCommand {
     }
 }
 
+fn hidden_command(program: &Path) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(0x0800_0000);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
+}
+
+fn file_stem_lower(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Resolves an OpenQC CLI/RPC executable (`openqc` / `openqc.exe`), automatically upgrading GUI
+/// selections (`openqc-gui` / `openqc-gui.exe`) to sibling CLI binaries or discovered `openqc`.
+#[must_use]
+pub fn resolve_openqc_cli_executable(raw: Option<&str>) -> Option<PathBuf> {
+    let s = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    let p = PathBuf::from(s);
+    if !p.exists() {
+        return None;
+    }
+    let stem = file_stem_lower(&p);
+    if stem == "openqc-gui" || stem.starts_with("openqc-gui") {
+        let cli_name = if cfg!(windows) { "openqc.exe" } else { "openqc" };
+        if let Some(sibling) = p.parent().map(|d| d.join(cli_name))
+            && sibling.is_file()
+        {
+            return Some(sibling);
+        }
+        return discover_openqc_executable();
+    }
+    Some(p)
+}
+
+/// Resolves a Gaussian CLI executable, upgrading Windows GUI wrappers (`g09w.exe` / `g16w.exe`)
+/// to their headless companion CLI binary (`g09.exe` / `g16.exe`) in the same folder when present.
+#[must_use]
+pub fn resolve_gaussian_cli_executable(raw: Option<&str>) -> Option<PathBuf> {
+    let s = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    let p = PathBuf::from(s);
+    if !p.exists() {
+        return None;
+    }
+    let stem = file_stem_lower(&p);
+    let sibling_cli = match stem.as_str() {
+        "g09w" => Some(if cfg!(windows) { "g09.exe" } else { "g09" }),
+        "g16w" => Some(if cfg!(windows) { "g16.exe" } else { "g16" }),
+        _ => None,
+    };
+    if let Some(cli_name) = sibling_cli
+        && let Some(sib) = p.parent().map(|d| d.join(cli_name))
+        && sib.is_file()
+    {
+        return Some(sib);
+    }
+    Some(p)
+}
+
 fn rel_or_full(work_dir: &Path, path: &Path) -> String {
     if let Ok(rel) = path.strip_prefix(work_dir)
         && !rel.as_os_str().is_empty()
@@ -131,7 +198,10 @@ impl ComputationalEngine for GaussianEngine {
     }
 
     fn probe_installation(&self, cfg: &ExternalEnginePreferences) -> EngineStatus {
-        probe_opt_path(cfg.gaussian_executable.as_deref())
+        probe_opt_resolved(
+            cfg.gaussian_executable.as_deref(),
+            resolve_gaussian_cli_executable,
+        )
     }
 
     fn generate_input(
@@ -166,7 +236,11 @@ impl ComputationalEngine for GaussianEngine {
         input_path: &Path,
         output_log: &Path,
     ) -> Result<PreparedCommand, AdapterError> {
-        let exe = resolve_configured_exe(cfg.gaussian_executable.as_deref(), "Gaussian (g16)")?;
+        let exe = resolve_gaussian_cli_executable(cfg.gaussian_executable.as_deref())
+            .ok_or_else(|| match cfg.gaussian_executable.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => AdapterError::MissingExecutable(PathBuf::from(raw)),
+                None => AdapterError::NotConfigured("Gaussian (g16 / g09)"),
+            })?;
         let mut env = Vec::new();
         let mut env_prepend_paths = Vec::new();
 
@@ -227,7 +301,10 @@ impl ComputationalEngine for OpenQcEngine {
     }
 
     fn probe_installation(&self, cfg: &ExternalEnginePreferences) -> EngineStatus {
-        probe_opt_path(cfg.openqc_executable.as_deref())
+        probe_opt_resolved(
+            cfg.openqc_executable.as_deref(),
+            resolve_openqc_cli_executable,
+        )
     }
 
     fn generate_input(
@@ -260,7 +337,11 @@ impl ComputationalEngine for OpenQcEngine {
         input_path: &Path,
         output_log: &Path,
     ) -> Result<PreparedCommand, AdapterError> {
-        let exe = resolve_configured_exe(cfg.openqc_executable.as_deref(), "OpenQC-RS (openqc)")?;
+        let exe = resolve_openqc_cli_executable(cfg.openqc_executable.as_deref())
+            .ok_or_else(|| match cfg.openqc_executable.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => AdapterError::MissingExecutable(PathBuf::from(raw)),
+                None => AdapterError::NotConfigured("OpenQC-RS (openqc)"),
+            })?;
         let stem = input_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -540,7 +621,7 @@ pub fn run_formchk(
     fchk_path: &Path,
 ) -> Result<(), AdapterError> {
     let exe = resolve_configured_exe(cfg.formchk_executable.as_deref(), "Gaussian formchk")?;
-    let output = Command::new(exe)
+    let output = hidden_command(&exe)
         .args(build_formchk_args(chk_path, fchk_path))
         .output()?;
     if output.status.success() {
@@ -564,7 +645,7 @@ pub fn run_cubegen(
     quality: CubegenQuality,
 ) -> Result<(), AdapterError> {
     let exe = resolve_configured_exe(cfg.cubegen_executable.as_deref(), "Gaussian cubegen")?;
-    let output = Command::new(exe)
+    let output = hidden_command(&exe)
         .args(build_cubegen_args(nproc, kind, fchk_path, cube_path, quality))
         .output()?;
     if output.status.success() {
@@ -867,8 +948,22 @@ fn fill_if_missing(slot: &mut Option<String>, discovered: Option<PathBuf>) -> Op
 }
 
 /// Auto-detects installed Gaussian, ORCA, OpenQC-RS, `formchk`, and `cubegen` executables into
-/// `cfg` for any unconfigured or stale slots, without overwriting valid user-configured paths.
+/// `cfg` for any unconfigured or stale slots, upgrading GUI wrappers (`openqc-gui`, `g09w`, `g16w`)
+/// to their companion headless CLI executables when available.
 pub fn auto_detect_engines(cfg: &mut ExternalEnginePreferences) -> EngineDiscoveryReport {
+    if let Some(upgraded) = resolve_gaussian_cli_executable(cfg.gaussian_executable.as_deref()) {
+        cfg.gaussian_executable = Some(upgraded.to_string_lossy().into_owned());
+    }
+    if let Some(upgraded) = resolve_openqc_cli_executable(cfg.openqc_executable.as_deref()) {
+        cfg.openqc_executable = Some(upgraded.to_string_lossy().into_owned());
+    } else if cfg
+        .openqc_executable
+        .as_deref()
+        .is_some_and(|s| s.to_ascii_lowercase().contains("openqc-gui"))
+    {
+        cfg.openqc_executable = None;
+    }
+
     let gaussian = fill_if_missing(&mut cfg.gaussian_executable, discover_gaussian_executable());
     let orca = fill_if_missing(&mut cfg.orca_executable, discover_orca_executable());
     let openqc = fill_if_missing(&mut cfg.openqc_executable, discover_openqc_executable());
@@ -913,8 +1008,12 @@ pub fn auto_detect_engines(cfg: &mut ExternalEnginePreferences) -> EngineDiscove
 pub fn run_openqc_capabilities(
     cfg: &ExternalEnginePreferences,
 ) -> Result<Vec<String>, AdapterError> {
-    let exe = resolve_configured_exe(cfg.openqc_executable.as_deref(), "OpenQC-RS (openqc)")?;
-    let output = Command::new(exe).args(["capabilities", "--json"]).output()?;
+    let exe = resolve_openqc_cli_executable(cfg.openqc_executable.as_deref())
+        .ok_or_else(|| match cfg.openqc_executable.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => AdapterError::MissingExecutable(PathBuf::from(raw)),
+            None => AdapterError::NotConfigured("OpenQC-RS (openqc)"),
+        })?;
+    let output = hidden_command(&exe).args(["capabilities", "--json"]).output()?;
     if output.status.success() {
         if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
             && let Some(arr) = json.get("available_backends").and_then(|v| v.as_array())
@@ -1000,9 +1099,13 @@ pub fn run_openqc_cube(
     cube_path: &Path,
     quality: CubegenQuality,
 ) -> Result<(), AdapterError> {
-    let exe = resolve_configured_exe(cfg.openqc_executable.as_deref(), "OpenQC-RS (openqc)")?;
+    let exe = resolve_openqc_cli_executable(cfg.openqc_executable.as_deref())
+        .ok_or_else(|| match cfg.openqc_executable.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => AdapterError::MissingExecutable(PathBuf::from(raw)),
+            None => AdapterError::NotConfigured("OpenQC-RS (openqc)"),
+        })?;
     let args = build_openqc_cube_args(kind, ochk_path, cube_path, quality)?;
-    let output = Command::new(exe).args(args).output()?;
+    let output = hidden_command(&exe).args(args).output()?;
     if output.status.success() {
         Ok(())
     } else {
@@ -1021,6 +1124,20 @@ pub fn available_engines() -> Vec<Box<dyn ComputationalEngine>> {
         Box::new(OrcaEngine),
         Box::new(OpenQcEngine),
     ]
+}
+
+fn probe_opt_resolved(
+    raw: Option<&str>,
+    resolver: fn(Option<&str>) -> Option<PathBuf>,
+) -> EngineStatus {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return EngineStatus::NotConfigured;
+    };
+    if let Some(cli) = resolver(Some(s)) {
+        EngineStatus::Available { executable: cli }
+    } else {
+        EngineStatus::MissingExecutable(PathBuf::from(s))
+    }
 }
 
 fn probe_opt_path(raw: Option<&str>) -> EngineStatus {
@@ -1210,6 +1327,37 @@ mod tests {
         spec.link0.nprocshared = Some(4);
         let o_in = OrcaEngine.generate_input(&spec, &water_group(), "water").unwrap();
         assert!(o_in.contents.contains("%maxcore 1024"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_gui_wrappers_to_cli_siblings() {
+        let dir = std::env::temp_dir().join(format!(
+            "gvoss_gui_upgrade_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli_oqc = dir.join(if cfg!(windows) { "openqc.exe" } else { "openqc" });
+        let gui_oqc = dir.join(if cfg!(windows) { "openqc-gui.exe" } else { "openqc-gui" });
+        let cli_g09 = dir.join(if cfg!(windows) { "g09.exe" } else { "g09" });
+        let gui_g09 = dir.join(if cfg!(windows) { "g09w.exe" } else { "g09w" });
+        std::fs::write(&cli_oqc, b"cli").unwrap();
+        std::fs::write(&gui_oqc, b"gui").unwrap();
+        std::fs::write(&cli_g09, b"cli").unwrap();
+        std::fs::write(&gui_g09, b"gui").unwrap();
+
+        let mut cfg = ExternalEnginePreferences {
+            openqc_executable: Some(gui_oqc.to_string_lossy().into_owned()),
+            gaussian_executable: Some(gui_g09.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        auto_detect_engines(&mut cfg);
+        assert_eq!(cfg.openqc_executable.as_deref(), cli_oqc.to_str());
+        assert_eq!(cfg.gaussian_executable.as_deref(), cli_g09.to_str());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

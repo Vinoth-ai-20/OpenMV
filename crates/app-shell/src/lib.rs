@@ -248,7 +248,11 @@ impl Default for WorkbenchState {
 
         let cfg_path = AppPreferences::default_config_path();
         let mut prefs = AppPreferences::load_from_file(&cfg_path).unwrap_or_default();
+        let before_engines = prefs.external_engines.clone();
         auto_detect_engines(&mut prefs.external_engines);
+        if cfg_path.exists() && prefs.external_engines != before_engines {
+            let _ = prefs.save_to_file(&cfg_path);
+        }
         let theme_tokens = ZedTokens::resolve(
             prefs.workspace_layout.theme_mode,
             prefs.workspace_layout.custom_theme_path.as_deref(),

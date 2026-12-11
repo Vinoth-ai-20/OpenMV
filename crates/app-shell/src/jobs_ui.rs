@@ -114,6 +114,7 @@ pub struct JobsUiState {
     pub openqc_ochk_path: String,
     pub openqc_capabilities: Vec<String>,
     pub auto_load_completed: bool,
+    pub show_telemetry_view: bool,
 }
 
 impl Default for JobsUiState {
@@ -131,6 +132,7 @@ impl Default for JobsUiState {
             openqc_ochk_path: String::new(),
             openqc_capabilities: Vec::new(),
             auto_load_completed: true,
+            show_telemetry_view: false,
         }
     }
 }
@@ -524,12 +526,40 @@ fn draw_execution_queue_view(ui: &mut Ui, state: &mut WorkbenchState) {
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                let has_telemetry = !sel.telemetry_lines.is_empty();
                                 ui.strong(format!("Live Log Tail · #{} {}", sel.id, sel.name));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if zed_pill(ui, &tokens, false, "Full Log", None).clicked() {
                                             state.open_job_log(sel.id);
+                                        }
+                                        if has_telemetry {
+                                            if zed_pill(
+                                                ui,
+                                                &tokens,
+                                                state.jobs_ui.show_telemetry_view,
+                                                "Telemetry",
+                                                None,
+                                            )
+                                            .on_hover_text(
+                                                "Show OpenQC / Execution Telemetry & Benchmark Report",
+                                            )
+                                            .clicked()
+                                            {
+                                                state.jobs_ui.show_telemetry_view = true;
+                                            }
+                                            if zed_pill(
+                                                ui,
+                                                &tokens,
+                                                !state.jobs_ui.show_telemetry_view,
+                                                "Tail",
+                                                None,
+                                            )
+                                            .clicked()
+                                            {
+                                                state.jobs_ui.show_telemetry_view = false;
+                                            }
                                         }
                                         ui.label(
                                             RichText::new(format!("{} lines", sel.live_lines.len()))
@@ -540,15 +570,22 @@ fn draw_execution_queue_view(ui: &mut Ui, state: &mut WorkbenchState) {
                                 );
                             });
                             ui.separator();
+                            let tail_body = if state.jobs_ui.show_telemetry_view
+                                && !sel.telemetry_lines.is_empty()
+                            {
+                                sel.telemetry_lines.join("\n")
+                            } else {
+                                sel.log_tail.join("\n")
+                            };
                             egui::ScrollArea::both()
                                 .id_salt(("job_tail_scroll", sel.id))
                                 .auto_shrink([false, false])
                                 .max_height((avail_h - 46.0).max(160.0))
-                                .stick_to_bottom(true)
+                                .stick_to_bottom(!state.jobs_ui.show_telemetry_view)
                                 .show(ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(sel.log_tail.join("\n"))
+                                            RichText::new(tail_body)
                                                 .monospace()
                                                 .size(11.5)
                                                 .color(tokens.text),

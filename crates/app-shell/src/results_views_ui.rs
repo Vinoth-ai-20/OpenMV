@@ -392,6 +392,50 @@ pub fn draw_view_file_panel(ui: &mut Ui, state: &mut WorkbenchState) {
 
     ui.add_space(4.0);
 
+    // Show verbatim OpenQC / execution telemetry block (when present in the log) without recalculating
+    if state.log_viewer_mode != crate::LogViewerMode::InputDeckPreview {
+        let telem_lines = if state.log_viewer_mode == crate::LogViewerMode::AutoFollowJob
+            && let Some(job) = &bound_job
+            && !job.telemetry_lines.is_empty()
+        {
+            job.telemetry_lines.clone()
+        } else {
+            job_manager::telemetry::extract_telemetry_report_lines(&state.file_viewer_text)
+        };
+        if !telem_lines.is_empty() {
+            egui::Frame::new()
+                .fill(tokens.toolbar_bg)
+                .stroke(egui::Stroke::new(1.0, tokens.border_variant))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    egui::CollapsingHeader::new(
+                        RichText::new("Execution Telemetry & Benchmark Report")
+                            .strong()
+                            .small()
+                            .color(tokens.text_accent),
+                    )
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("log_viewer_telemetry_hscroll")
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(telem_lines.join("\n"))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(tokens.text),
+                                    )
+                                    .extend(),
+                                );
+                            });
+                    });
+                });
+            ui.add_space(4.0);
+        }
+    }
+
     // Prepare display buffer cleanly without getting stuck on a stale starter `.gjf`.
     let mut stick_bottom = false;
     let is_streaming_job = state.log_viewer_mode == crate::LogViewerMode::AutoFollowJob

@@ -82,6 +82,7 @@ pub struct JobRecord {
     pub opt_energies_ha: Vec<f64>,
     pub log_tail: Vec<String>,
     pub live_lines: VecDeque<String>,
+    pub telemetry_lines: Vec<String>,
     log_read_offset: u64,
 }
 
@@ -311,17 +312,19 @@ impl JobManager {
         let engine_id = engine_id.into();
         info!(job_id = id, pid, engine = %engine_id, "Launched external calculation");
 
-        let requested_nproc = telemetry::parse_requested_nproc(input_contents);
-        let th = telemetry::spawn_job_telemetry_sampler(
-            id,
-            name.clone(),
-            engine_id.clone(),
-            "local".to_string(),
-            Some(pid),
-            requested_nproc,
-            self.telemetry_tx.clone(),
-        );
-        self.telemetry_handles.insert(id, th);
+        if engine_id != "openqc" {
+            let requested_nproc = telemetry::parse_requested_nproc(input_contents);
+            let th = telemetry::spawn_job_telemetry_sampler(
+                id,
+                name.clone(),
+                engine_id.clone(),
+                "local".to_string(),
+                Some(pid),
+                requested_nproc,
+                self.telemetry_tx.clone(),
+            );
+            self.telemetry_handles.insert(id, th);
+        }
 
         self.jobs.push(JobRecord {
             id,
@@ -343,6 +346,7 @@ impl JobManager {
             opt_energies_ha: Vec::new(),
             log_tail: Vec::new(),
             live_lines: VecDeque::new(),
+            telemetry_lines: Vec::new(),
             log_read_offset: 0,
         });
         self.active.insert(id, ActiveKind::Subprocess { child });
@@ -386,6 +390,20 @@ impl JobManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(exe_dir) = executable.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let mut dirs = vec![exe_dir.to_path_buf()];
+            if let Some(existing) = std::env::var_os("PATH") {
+                dirs.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                proc_cmd.env("PATH", joined);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            proc_cmd.creation_flags(0x0800_0000);
+        }
 
         let mut child = proc_cmd.spawn()?;
         let pid = child.id();
@@ -394,6 +412,7 @@ impl JobManager {
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("missing stdout pipe for openqc --rpc"))?;
+        let stderr = child.stderr.take();
 
         let req = json!({
             "jsonrpc": "2.0",
@@ -413,31 +432,35 @@ impl JobManager {
         }
 
         let (tx, rx) = mpsc::channel();
+        let tx_out = tx.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 if let Some(ev) = parse_openqc_rpc_line(&line)
-                    && tx.send(ev).is_err()
+                    && tx_out.send(ev).is_err()
                 {
                     break;
                 }
             }
         });
+        if let Some(err_pipe) = stderr {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(err_pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty()
+                        && tx
+                            .send(RpcStreamEvent::InfoLine(format!("[openqc] {trimmed}")))
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
 
         let name = name.into();
         info!(job_id = id, pid, engine = "openqc", "Launched OpenQC-RS JSON-RPC session");
-
-        let requested_nproc = telemetry::parse_requested_nproc(gjf_contents);
-        let th = telemetry::spawn_job_telemetry_sampler(
-            id,
-            name.clone(),
-            "openqc".to_string(),
-            "local-rpc".to_string(),
-            Some(pid),
-            requested_nproc,
-            self.telemetry_tx.clone(),
-        );
-        self.telemetry_handles.insert(id, th);
 
         self.jobs.push(JobRecord {
             id,
@@ -459,6 +482,7 @@ impl JobManager {
             opt_energies_ha: Vec::new(),
             log_tail: vec!["Submitted via OpenQC-RS JSON-RPC 2.0...".into()],
             live_lines: VecDeque::from(["Submitted via OpenQC-RS JSON-RPC 2.0...".into()]),
+            telemetry_lines: Vec::new(),
             log_read_offset: 0,
         });
         self.active.insert(
@@ -568,6 +592,7 @@ impl JobManager {
                 format!("Submitted Kubernetes job '{k8s_job_name}' in ns '{}'", resolved_spec.namespace),
                 format!("Manifest: {}", manifest_path.display()),
             ]),
+            telemetry_lines: Vec::new(),
             log_read_offset: 0,
         });
         self.active.insert(
@@ -669,6 +694,7 @@ impl JobManager {
                 format!("Submitted Slurm job #{slurm_job_id} on partition '{}'", resolved_spec.partition),
                 format!("Script: {}", script_path.display()),
             ]),
+            telemetry_lines: Vec::new(),
             log_read_offset: 0,
         });
         self.active.insert(
@@ -831,6 +857,7 @@ impl JobManager {
             opt_energies_ha: Vec::new(),
             log_tail: vec![format!("Started local parallel batch ({total} tasks on {worker_count} workers)...")],
             live_lines: VecDeque::from([format!("Started local parallel batch ({total} tasks on {worker_count} workers)...")]),
+            telemetry_lines: Vec::new(),
             log_read_offset: 0,
         });
         self.active.insert(
@@ -992,6 +1019,19 @@ impl JobManager {
                 if rec.backend == "local" {
                     let _ = refresh_log_tail(rec, 80);
                 }
+                if rec.output_path.exists()
+                    && let Ok(txt) = fs::read_to_string(&rec.output_path)
+                {
+                    let parsed = telemetry::extract_telemetry_report_lines(&txt);
+                    if !parsed.is_empty() {
+                        rec.telemetry_lines = parsed.clone();
+                        if rec.backend == "local-rpc" {
+                            for line in parsed {
+                                append_job_line(rec, line);
+                            }
+                        }
+                    }
+                }
                 if let Some(th) = self.telemetry_handles.remove(&id) {
                     th.stop_flag.store(true, Ordering::Relaxed);
                     let status_label = match st {
@@ -1015,10 +1055,15 @@ impl JobManager {
 
         while let Ok(done) = self.telemetry_rx.try_recv() {
             touched = true;
-            if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == done.job_id) {
-                if rec.backend == "local" || rec.backend == "local-rpc" || rec.output_path.exists() {
+            if let Some(rec) = self.jobs.iter_mut().find(|j| j.id == done.job_id)
+                && rec.engine_id != "openqc"
+                && rec.telemetry_lines.is_empty()
+                && !telemetry::log_has_telemetry_report(&rec.output_path)
+            {
+                if rec.backend == "local" || rec.output_path.exists() {
                     telemetry::append_telemetry_lines_to_log(&rec.output_path, &done.lines);
                 }
+                rec.telemetry_lines = done.lines.clone();
                 for line in done.lines {
                     append_job_line(rec, line);
                 }
@@ -1234,12 +1279,14 @@ fn parse_openqc_rpc_line(line: &str) -> Option<RpcStreamEvent> {
 fn kill_process_tree(pid: u32, child: &mut Child) {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(mut tk) = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .creation_flags(0x0800_0000);
+        if let Ok(mut tk) = cmd.spawn()
         {
             for _ in 0..40 {
                 if let Ok(Some(_)) = tk.try_wait() {
@@ -1272,6 +1319,11 @@ fn build_process_command(cmd: &PreparedCommand) -> Result<Command, std::io::Erro
 
     let mut proc_cmd = Command::new(&cmd.executable);
     proc_cmd.args(&cmd.args).current_dir(&cmd.work_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        proc_cmd.creation_flags(0x0800_0000);
+    }
 
     if let Some(ref stdin_path) = cmd.stdin_input_path {
         let in_file = File::open(stdin_path)?;
@@ -1840,6 +1892,7 @@ mod tests {
             opt_energies_ha: Vec::new(),
             log_tail: Vec::new(),
             live_lines: VecDeque::new(),
+            telemetry_lines: Vec::new(),
             log_read_offset: 0,
         };
 

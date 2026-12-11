@@ -381,7 +381,7 @@ pub fn format_duration_hms(secs: f64) -> String {
     let h = s / 3600;
     let m = (s % 3600) / 60;
     let rem_s = s % 60;
-    format!("{h:02}h {m:02}m {rem_s:02}.{ms:03}s ({secs:.3} s)")
+    format!("{h:02}:{m:02}:{rem_s:02}.{ms:03} ({secs:.3} s)")
 }
 
 pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
@@ -401,10 +401,10 @@ pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
             },
         )
     };
-    let opt_w = |v: Option<f64>| v.map_or_else(|| "N/A (sensor unavailable)".to_string(), |w| format!("{w:.2} W"));
+    let opt_w = |v: Option<f64>| v.map_or_else(|| "N/A (OS sensor unexposed)".to_string(), |w| format!("{w:.2} W"));
     let opt_j = |v: Option<f64>| {
         v.map_or_else(
-            || "N/A (sensor unavailable)".to_string(),
+            || "N/A (OS sensor unexposed)".to_string(),
             |j| format!("{j:.2} J ({:.5} Wh)", j / 3600.0),
         )
     };
@@ -425,7 +425,7 @@ pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
         format!(" Engine / Backend    : {} ({}) | Status: {}", report.engine_id, report.backend, report.status_label),
         format!(" Start Date & Time   : {}", format_system_time_utc(report.start_time)),
         format!(" End Date & Time     : {}", format_system_time_utc(report.end_time)),
-        format!(" Elapsed Wall Time   : {}", format_duration_hms(report.wall_secs)),
+        format!(" Wall-Clock Duration : {}", format_duration_hms(report.wall_secs)),
         "------------------------------------------------------------------------------".to_string(),
         format!(" CPU Model           : {}", opt_str(&hw.cpu_model)),
         format!(
@@ -441,7 +441,7 @@ pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
             opt_mhz(hw.cpu_max_mhz),
         ),
         format!(
-            " Memory Consumed     : Peak Job RAM {} | Peak System RAM Used {} / Total {}",
+            " Memory Consumed     : Peak Working Set {} | Peak System RAM Used {} / Host RAM {}",
             opt_mb(report.peak_process_ram_mb),
             opt_mb(report.peak_system_ram_used_mb),
             opt_mb(hw.system_ram_total_mb),
@@ -453,9 +453,9 @@ pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
             opt_j(report.cpu_energy_joules),
         ),
         "------------------------------------------------------------------------------".to_string(),
-        format!(" GPU Model           : {}", opt_str(&hw.gpu_name)),
+        format!(" GPU Adapter         : {}", opt_str(&hw.gpu_name)),
         format!(
-            " GPU Cores / VRAM    : {} cores/SMs | Peak VRAM Used {} / Total {}",
+            " GPU Cores / VRAM    : {} cores/SMs | Peak VRAM {} / Total {}",
             opt_u32(hw.gpu_cores_or_sms),
             opt_mb(report.peak_gpu_vram_mb),
             opt_mb(hw.gpu_vram_total_mb),
@@ -466,7 +466,7 @@ pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
             opt_mhz(hw.gpu_max_mhz),
         ),
         format!(
-            " GPU Power & Energy  : Peak {} | Avg {} | TDP Limit {} | Energy {}",
+            " GPU Power & Energy  : Peak {} | Avg {} | Power Limit {} | Energy {}",
             opt_w(report.gpu_peak_watts),
             opt_w(report.gpu_avg_watts),
             opt_w(hw.gpu_power_limit_w),
@@ -474,12 +474,45 @@ pub fn format_report_lines(report: &JobTelemetryReport) -> Vec<String> {
         ),
         "------------------------------------------------------------------------------".to_string(),
         format!(
-            " Measured Energy Sum : {} (sampled {} intervals)",
+            " Measured Energy Sum : {} (sampled {} intervals @ 500 ms)",
             opt_j(combined_energy_j),
             report.sample_count,
         ),
         "==============================================================================".to_string(),
     ]
+}
+
+/// Extracts the verbatim `OPENQC EXECUTION TELEMETRY & BENCHMARK REPORT` (or OpenMV fallback report)
+/// block from any `.log` text so OpenMV displays OpenQC's own metrics directly without recalculating.
+pub fn extract_telemetry_report_lines(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let Some(header_idx) = lines.iter().rposition(|l| {
+        l.contains("OPENQC EXECUTION TELEMETRY & BENCHMARK REPORT")
+            || l.contains("OPENMV EXECUTION TELEMETRY & BENCHMARK REPORT")
+    }) else {
+        return Vec::new();
+    };
+    let start = header_idx
+        .checked_sub(1)
+        .filter(|&i| lines[i].starts_with("===="))
+        .unwrap_or(header_idx);
+    let after_title = if header_idx + 1 < lines.len() && lines[header_idx + 1].starts_with("====") {
+        header_idx + 2
+    } else {
+        header_idx + 1
+    };
+    let end = lines[after_title..]
+        .iter()
+        .position(|l| l.starts_with("===="))
+        .map(|rel| after_title + rel)
+        .unwrap_or_else(|| lines.len().saturating_sub(1));
+    lines[start..=end].iter().map(|s| (*s).to_string()).collect()
+}
+
+pub fn log_has_telemetry_report(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .map(|txt| !extract_telemetry_report_lines(&txt).is_empty())
+        .unwrap_or(false)
 }
 
 pub fn append_telemetry_lines_to_log(output_path: &Path, lines: &[String]) {
@@ -850,6 +883,21 @@ mod tests {
         assert!(joined.contains("12.345 s"));
         assert!(joined.contains("Test CPU"));
         assert!(joined.contains("140.00 W"));
-        assert!(joined.contains("N/A (sensor unavailable)"));
+        assert!(joined.contains("N/A (OS sensor unexposed)"));
+
+        let openqc_sample = concat!(
+            "Normal termination of OpenQC.\n",
+            "==============================================================================\n",
+            "                OPENQC EXECUTION TELEMETRY & BENCHMARK REPORT                 \n",
+            "==============================================================================\n",
+            " Job ID / Name       : #1 | Phenol\n",
+            " Engine / Backend    : OpenQC (Cuda) | Status: Completed\n",
+            " Measured Energy Sum : 27279.09 J (7.57752 Wh) (sampled 4444 intervals @ 400 ms)\n",
+            "==============================================================================\n",
+        );
+        let extracted = extract_telemetry_report_lines(openqc_sample);
+        assert_eq!(extracted.len(), 7);
+        assert!(extracted[1].contains("OPENQC EXECUTION TELEMETRY"));
+        assert!(extracted[5].contains("27279.09 J"));
     }
 }
