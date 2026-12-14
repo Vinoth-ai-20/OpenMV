@@ -1,0 +1,14 @@
+[package]
+name = "molecular-orbitals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+gaussian-output-parser = { path = "../gaussian-output-parser" }
+molecule-core = { path = "../molecule-core" }
+rayon = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+volumetric-data = { path = "../volumetric-data" }

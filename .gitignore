@@ -1,0 +1,11 @@
+/target/
+*.exe
+*.msi
+*.pdf
+*.pdb
+*.chk
+*.rwf
+Setup.exe
+tests/local-fixtures/
+.DS_Store
+Thumbs.db

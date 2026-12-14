@@ -1,0 +1,13 @@
+[package]
+name = "molecule-builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Independent molecular fragment library, valence-aware grafting, and hydrogen saturation"
+
+[dependencies]
+glam = { workspace = true }
+molecule-core = { path = "../molecule-core" }
+molecule-model = { path = "../molecule-model" }
+thiserror = { workspace = true }

@@ -1,0 +1,355 @@
+========================================================================
+ OpenQC v0.1.0 -- Independent Open-Source Quantum Chemistry Engine
+ Backend: CpuReference (x86_64) | Threads: 2 | MemBudget: 1024.0 MB | FP64: true
+========================================================================
+ # RHF/STO-3G Opt Freq
+Title:      Water RHF/STO-3G Opt+Freq Example
+Route:      # RHF/STO-3G Opt Freq
+==> Executing --Link1-- Step 1/1 (Water RHF/STO-3G Opt+Freq Example)
+  SCF Cycle   1: E =   -74.548421530374 Eh | dE =   -8.324e1 | RMS(dP) =   2.74e-1
+  SCF Cycle   2: E =   -74.920130176846 Eh | dE =  -3.717e-1 | RMS(dP) =   7.49e-2
+  SCF Cycle   3: E =   -74.963111539182 Eh | dE =  -4.298e-2 | RMS(dP) =   6.31e-3
+  SCF Cycle   4: E =   -74.963685584171 Eh | dE =  -5.740e-4 | RMS(dP) =   1.97e-3
+  SCF Cycle   5: E =   -74.963709430857 Eh | dE =  -2.385e-5 | RMS(dP) =   1.31e-5
+  SCF Cycle   6: E =   -74.963709432236 Eh | dE =  -1.379e-9 | RMS(dP) =   1.02e-5
+  SCF Cycle   7: E =   -74.963709432543 Eh | dE = -3.071e-10 | RMS(dP) =   1.15e-7
+  SCF Cycle   8: E =   -74.963709432543 Eh | dE = -8.527e-14 | RMS(dP) =  3.23e-11
+  SCF Cycle   1: E =   -74.640505456399 Eh | dE =   -8.367e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.924606086418 Eh | dE =  -2.841e-1 | RMS(dP) =   7.16e-2
+  SCF Cycle   3: E =   -74.964323139594 Eh | dE =  -3.972e-2 | RMS(dP) =   5.71e-3
+  SCF Cycle   4: E =   -74.964768511547 Eh | dE =  -4.454e-4 | RMS(dP) =   1.97e-3
+  SCF Cycle   5: E =   -74.964791103506 Eh | dE =  -2.259e-5 | RMS(dP) =   1.95e-5
+  SCF Cycle   6: E =   -74.964791106049 Eh | dE =  -2.543e-9 | RMS(dP) =   1.12e-5
+  SCF Cycle   7: E =   -74.964791106415 Eh | dE = -3.668e-10 | RMS(dP) =   3.49e-7
+  SCF Cycle   8: E =   -74.964791106416 Eh | dE = -3.837e-13 | RMS(dP) =  5.23e-11
+  Opt Step   1:  E =   -74.9647911064 Eh | MaxF = 0.035175 | RMSF = 0.014657 | Conv = false
+  SCF Cycle   1: E =   -74.604420600166 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923515857296 Eh | dE =  -3.191e-1 | RMS(dP) =   7.43e-2
+  SCF Cycle   3: E =   -74.965310072467 Eh | dE =  -4.179e-2 | RMS(dP) =   6.05e-3
+  SCF Cycle   4: E =   -74.965835818755 Eh | dE =  -5.257e-4 | RMS(dP) =   1.88e-3
+  SCF Cycle   5: E =   -74.965858427767 Eh | dE =  -2.261e-5 | RMS(dP) =   2.89e-5
+  SCF Cycle   6: E =   -74.965858433521 Eh | dE =  -5.753e-9 | RMS(dP) =   2.18e-5
+  SCF Cycle   7: E =   -74.965858434877 Eh | dE =  -1.356e-9 | RMS(dP) =   1.74e-7
+  SCF Cycle   8: E =   -74.965858434877 Eh | dE = -1.421e-13 | RMS(dP) =  3.29e-11
+  Opt Step   2:  E =   -74.9658584349 Eh | MaxF = 0.002899 | RMSF = 0.001653 | Conv = false
+  SCF Cycle   1: E =   -74.605109877626 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923300063258 Eh | dE =  -3.182e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965341024109 Eh | dE =  -4.204e-2 | RMS(dP) =   6.10e-3
+  SCF Cycle   4: E =   -74.965878429852 Eh | dE =  -5.374e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965900955592 Eh | dE =  -2.253e-5 | RMS(dP) =   4.43e-5
+  SCF Cycle   6: E =   -74.965900968041 Eh | dE =  -1.245e-8 | RMS(dP) =   2.80e-5
+  SCF Cycle   7: E =   -74.965900970320 Eh | dE =  -2.279e-9 | RMS(dP) =   1.69e-7
+  SCF Cycle   8: E =   -74.965900970320 Eh | dE = -4.263e-14 | RMS(dP) =  3.34e-11
+  Opt Step   3:  E =   -74.9659009703 Eh | MaxF = 0.000340 | RMSF = 0.000206 | Conv = false
+  SCF Cycle   1: E =   -74.605803246585 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318907744 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342063172 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878659080 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176857 Eh | dE =  -2.252e-5 | RMS(dP) =   4.45e-5
+  SCF Cycle   6: E =   -74.965901189422 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191704 Eh | dE =  -2.281e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191704 Eh | dE = -9.948e-14 | RMS(dP) =  3.36e-11
+  Opt Step   4:  E =   -74.9659011917 Eh | MaxF = 0.000024 | RMSF = 0.000012 | Conv = true
+  SCF Cycle   1: E =   -74.605803246585 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318907744 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342063172 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878659080 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176857 Eh | dE =  -2.252e-5 | RMS(dP) =   4.45e-5
+  SCF Cycle   6: E =   -74.965901189422 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191704 Eh | dE =  -2.281e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191704 Eh | dE = -7.105e-14 | RMS(dP) =  3.36e-11
+  SCF Cycle   1: E =   -74.605794906978 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318458924 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342042925 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878658738 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176564 Eh | dE =  -2.252e-5 | RMS(dP) =   4.46e-5
+  SCF Cycle   6: E =   -74.965901189135 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191417 Eh | dE =  -2.282e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191417 Eh | dE = -1.421e-13 | RMS(dP) =  3.36e-11
+  SCF Cycle   1: E =   -74.605794906978 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318458924 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342042925 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878658738 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176564 Eh | dE =  -2.252e-5 | RMS(dP) =   4.46e-5
+  SCF Cycle   6: E =   -74.965901189135 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191417 Eh | dE =  -2.282e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191417 Eh | dE = -1.421e-13 | RMS(dP) =  3.36e-11
+  SCF Cycle   1: E =   -74.605809300188 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923308110193 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965331986661 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965868610339 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965891128304 Eh | dE =  -2.252e-5 | RMS(dP) =   4.46e-5
+  SCF Cycle   6: E =   -74.965891140884 Eh | dE =  -1.258e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965891143166 Eh | dE =  -2.282e-9 | RMS(dP) =   1.74e-7
+  SCF Cycle   8: E =   -74.965891143166 Eh | dE = -1.279e-13 | RMS(dP) =   1.37e-8
+  SCF Cycle   9: E =   -74.965891143166 Eh | dE =  1.421e-14 | RMS(dP) =  5.95e-10
+  SCF Cycle   1: E =   -74.605809300188 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923308110194 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965331986661 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965868610339 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965891128304 Eh | dE =  -2.252e-5 | RMS(dP) =   4.46e-5
+  SCF Cycle   6: E =   -74.965891140884 Eh | dE =  -1.258e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965891143166 Eh | dE =  -2.282e-9 | RMS(dP) =   1.74e-7
+  SCF Cycle   8: E =   -74.965891143166 Eh | dE = -9.948e-14 | RMS(dP) =   1.37e-8
+  SCF Cycle   9: E =   -74.965891143166 Eh | dE =  2.842e-14 | RMS(dP) =  5.95e-10
+  SCF Cycle   1: E =   -74.601796970632 Eh | dE =   -8.349e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923094959271 Eh | dE =  -3.213e-1 | RMS(dP) =   7.50e-2
+  SCF Cycle   3: E =   -74.965324273530 Eh | dE =  -4.223e-2 | RMS(dP) =   6.14e-3
+  SCF Cycle   4: E =   -74.965870583818 Eh | dE =  -5.463e-4 | RMS(dP) =   1.85e-3
+  SCF Cycle   5: E =   -74.965893125168 Eh | dE =  -2.254e-5 | RMS(dP) =   4.92e-5
+  SCF Cycle   6: E =   -74.965893140230 Eh | dE =  -1.506e-8 | RMS(dP) =   2.97e-5
+  SCF Cycle   7: E =   -74.965893142803 Eh | dE =  -2.572e-9 | RMS(dP) =   1.62e-7
+  SCF Cycle   8: E =   -74.965893142803 Eh | dE = -1.279e-13 | RMS(dP) =  3.27e-11
+  SCF Cycle   1: E =   -74.609813092492 Eh | dE =   -8.353e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923526323931 Eh | dE =  -3.137e-1 | RMS(dP) =   7.45e-2
+  SCF Cycle   3: E =   -74.965343687468 Eh | dE =  -4.182e-2 | RMS(dP) =   6.05e-3
+  SCF Cycle   4: E =   -74.965870863046 Eh | dE =  -5.272e-4 | RMS(dP) =   1.87e-3
+  SCF Cycle   5: E =   -74.965893356748 Eh | dE =  -2.249e-5 | RMS(dP) =   4.00e-5
+  SCF Cycle   6: E =   -74.965893367061 Eh | dE =  -1.031e-8 | RMS(dP) =   2.63e-5
+  SCF Cycle   7: E =   -74.965893369054 Eh | dE =  -1.993e-9 | RMS(dP) =   1.79e-7
+  SCF Cycle   8: E =   -74.965893369054 Eh | dE = -5.684e-14 | RMS(dP) =  3.46e-11
+  SCF Cycle   1: E =   -74.605798919125 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318741573 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342055683 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878658897 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176713 Eh | dE =  -2.252e-5 | RMS(dP) =   4.45e-5
+  SCF Cycle   6: E =   -74.965901189280 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191561 Eh | dE =  -2.281e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191561 Eh | dE = -1.705e-13 | RMS(dP) =  3.45e-11
+  SCF Cycle   1: E =   -74.605798919125 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318741573 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342055683 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878658897 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176713 Eh | dE =  -2.252e-5 | RMS(dP) =   4.45e-5
+  SCF Cycle   6: E =   -74.965901189280 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191561 Eh | dE =  -2.281e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191561 Eh | dE = -1.279e-13 | RMS(dP) =  3.45e-11
+  SCF Cycle   1: E =   -74.603236848302 Eh | dE =   -8.350e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923251160837 Eh | dE =  -3.200e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965333793763 Eh | dE =  -4.208e-2 | RMS(dP) =   6.11e-3
+  SCF Cycle   4: E =   -74.965873082496 Eh | dE =  -5.393e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965895631457 Eh | dE =  -2.255e-5 | RMS(dP) =   4.31e-5
+  SCF Cycle   6: E =   -74.965895643402 Eh | dE =  -1.194e-8 | RMS(dP) =   2.79e-5
+  SCF Cycle   7: E =   -74.965895645652 Eh | dE =  -2.251e-9 | RMS(dP) =   1.68e-7
+  SCF Cycle   8: E =   -74.965895645653 Eh | dE = -5.684e-14 | RMS(dP) =   6.88e-9
+  SCF Cycle   1: E =   -74.608377095450 Eh | dE =   -8.352e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923374816406 Eh | dE =  -3.150e-1 | RMS(dP) =   7.47e-2
+  SCF Cycle   3: E =   -74.965339316402 Eh | dE =  -4.196e-2 | RMS(dP) =   6.08e-3
+  SCF Cycle   4: E =   -74.965873263299 Eh | dE =  -5.339e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965895750319 Eh | dE =  -2.249e-5 | RMS(dP) =   4.60e-5
+  SCF Cycle   6: E =   -74.965895763535 Eh | dE =  -1.322e-8 | RMS(dP) =   2.82e-5
+  SCF Cycle   7: E =   -74.965895765840 Eh | dE =  -2.304e-9 | RMS(dP) =   1.75e-7
+  SCF Cycle   8: E =   -74.965895765840 Eh | dE = -1.137e-13 | RMS(dP) =   6.88e-9
+  SCF Cycle   1: E =   -74.607808011882 Eh | dE =   -8.352e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923422808579 Eh | dE =  -3.156e-1 | RMS(dP) =   7.46e-2
+  SCF Cycle   3: E =   -74.965343124976 Eh | dE =  -4.192e-2 | RMS(dP) =   6.07e-3
+  SCF Cycle   4: E =   -74.965874978035 Eh | dE =  -5.319e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965897483886 Eh | dE =  -2.251e-5 | RMS(dP) =   4.23e-5
+  SCF Cycle   6: E =   -74.965897495296 Eh | dE =  -1.141e-8 | RMS(dP) =   2.72e-5
+  SCF Cycle   7: E =   -74.965897497433 Eh | dE =  -2.136e-9 | RMS(dP) =   1.75e-7
+  SCF Cycle   8: E =   -74.965897497433 Eh | dE = -8.527e-14 | RMS(dP) =   5.76e-9
+  SCF Cycle   1: E =   -74.603799950952 Eh | dE =   -8.350e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923207126136 Eh | dE =  -3.194e-1 | RMS(dP) =   7.49e-2
+  SCF Cycle   3: E =   -74.965333418268 Eh | dE =  -4.213e-2 | RMS(dP) =   6.12e-3
+  SCF Cycle   4: E =   -74.965874837964 Eh | dE =  -5.414e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965897367644 Eh | dE =  -2.253e-5 | RMS(dP) =   4.69e-5
+  SCF Cycle   6: E =   -74.965897381428 Eh | dE =  -1.378e-8 | RMS(dP) =   2.89e-5
+  SCF Cycle   7: E =   -74.965897383855 Eh | dE =  -2.427e-9 | RMS(dP) =   1.67e-7
+  SCF Cycle   8: E =   -74.965897383855 Eh | dE = -8.527e-14 | RMS(dP) =   5.79e-9
+  SCF Cycle   1: E =   -74.605798919125 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318741573 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342055683 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878658897 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176713 Eh | dE =  -2.252e-5 | RMS(dP) =   4.45e-5
+  SCF Cycle   6: E =   -74.965901189280 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191561 Eh | dE =  -2.281e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191561 Eh | dE = -1.705e-13 | RMS(dP) =  3.45e-11
+  SCF Cycle   1: E =   -74.605798919125 Eh | dE =   -8.351e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923318741573 Eh | dE =  -3.175e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965342055683 Eh | dE =  -4.202e-2 | RMS(dP) =   6.09e-3
+  SCF Cycle   4: E =   -74.965878658897 Eh | dE =  -5.366e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965901176713 Eh | dE =  -2.252e-5 | RMS(dP) =   4.45e-5
+  SCF Cycle   6: E =   -74.965901189280 Eh | dE =  -1.257e-8 | RMS(dP) =   2.81e-5
+  SCF Cycle   7: E =   -74.965901191561 Eh | dE =  -2.281e-9 | RMS(dP) =   1.70e-7
+  SCF Cycle   8: E =   -74.965901191561 Eh | dE = -1.137e-13 | RMS(dP) =  3.45e-11
+  SCF Cycle   1: E =   -74.608377095450 Eh | dE =   -8.352e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923374816406 Eh | dE =  -3.150e-1 | RMS(dP) =   7.47e-2
+  SCF Cycle   3: E =   -74.965339316402 Eh | dE =  -4.196e-2 | RMS(dP) =   6.08e-3
+  SCF Cycle   4: E =   -74.965873263299 Eh | dE =  -5.339e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965895750319 Eh | dE =  -2.249e-5 | RMS(dP) =   4.60e-5
+  SCF Cycle   6: E =   -74.965895763535 Eh | dE =  -1.322e-8 | RMS(dP) =   2.82e-5
+  SCF Cycle   7: E =   -74.965895765840 Eh | dE =  -2.304e-9 | RMS(dP) =   1.75e-7
+  SCF Cycle   8: E =   -74.965895765840 Eh | dE = -1.279e-13 | RMS(dP) =   6.88e-9
+  SCF Cycle   1: E =   -74.603236848302 Eh | dE =   -8.350e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923251160837 Eh | dE =  -3.200e-1 | RMS(dP) =   7.48e-2
+  SCF Cycle   3: E =   -74.965333793763 Eh | dE =  -4.208e-2 | RMS(dP) =   6.11e-3
+  SCF Cycle   4: E =   -74.965873082496 Eh | dE =  -5.393e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965895631457 Eh | dE =  -2.255e-5 | RMS(dP) =   4.31e-5
+  SCF Cycle   6: E =   -74.965895643402 Eh | dE =  -1.194e-8 | RMS(dP) =   2.79e-5
+  SCF Cycle   7: E =   -74.965895645652 Eh | dE =  -2.251e-9 | RMS(dP) =   1.68e-7
+  SCF Cycle   8: E =   -74.965895645652 Eh | dE = -8.527e-14 | RMS(dP) =   6.88e-9
+  SCF Cycle   1: E =   -74.607808011882 Eh | dE =   -8.352e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923422808579 Eh | dE =  -3.156e-1 | RMS(dP) =   7.46e-2
+  SCF Cycle   3: E =   -74.965343124976 Eh | dE =  -4.192e-2 | RMS(dP) =   6.07e-3
+  SCF Cycle   4: E =   -74.965874978035 Eh | dE =  -5.319e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965897483886 Eh | dE =  -2.251e-5 | RMS(dP) =   4.23e-5
+  SCF Cycle   6: E =   -74.965897495296 Eh | dE =  -1.141e-8 | RMS(dP) =   2.72e-5
+  SCF Cycle   7: E =   -74.965897497433 Eh | dE =  -2.136e-9 | RMS(dP) =   1.75e-7
+  SCF Cycle   8: E =   -74.965897497433 Eh | dE = -8.527e-14 | RMS(dP) =   5.76e-9
+  SCF Cycle   1: E =   -74.603799950952 Eh | dE =   -8.350e1 | RMS(dP) =   2.75e-1
+  SCF Cycle   2: E =   -74.923207126136 Eh | dE =  -3.194e-1 | RMS(dP) =   7.49e-2
+  SCF Cycle   3: E =   -74.965333418268 Eh | dE =  -4.213e-2 | RMS(dP) =   6.12e-3
+  SCF Cycle   4: E =   -74.965874837964 Eh | dE =  -5.414e-4 | RMS(dP) =   1.86e-3
+  SCF Cycle   5: E =   -74.965897367644 Eh | dE =  -2.253e-5 | RMS(dP) =   4.69e-5
+  SCF Cycle   6: E =   -74.965897381428 Eh | dE =  -1.378e-8 | RMS(dP) =   2.89e-5
+  SCF Cycle   7: E =   -74.965897383855 Eh | dE =  -2.427e-9 | RMS(dP) =   1.67e-7
+  SCF Cycle   8: E =   -74.965897383855 Eh | dE =    0.000e0 | RMS(dP) =   5.79e-9
+========================================================================
+ OpenQC v0.1.0 -- Independent Open-Source Quantum Chemistry Engine
+ Backend: CpuReference (x86_64) | Threads: 12 | FP64: true
+========================================================================
+ # RHF/STO-3G Opt Freq
+Title:      Water RHF/STO-3G Opt+Freq Example
+Route:      # RHF/STO-3G Opt Freq
+Basis:      STO-3G (Cartesian, 7 functions, 5 shells, 15 primitives)
+Charge = 0  Multiplicity = 1  Electrons = 10 (NBasis=7, NIndep=7)
+
+                         Input orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000    0.000000    0.150000
+      2          1           0        0.000000    0.800000   -0.470000
+      3          1           0        0.000000   -0.800000   -0.470000
+ ---------------------------------------------------------------------
+
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000   -0.000000    0.160544
+      2          1           0       -0.000000    0.758091   -0.475272
+      3          1           0        0.000000   -0.758091   -0.475272
+ ---------------------------------------------------------------------
+
+Nuclear Repulsion Energy =     8.906341580897 Hartree
+
+SCF Iteration Convergence (RHF / Pulay DIIS):
+  Cycle       Total Energy (Eh)          Delta E      RMS(dP)     Max(DIIS)
+      1        -74.605803246585     -8.351214e1    2.7480e-1     1.2751e0
+      2        -74.923318907744    -3.175157e-1    7.4765e-2    1.9868e-1
+      3        -74.965342063172    -4.202316e-2    6.0946e-3    2.1504e-2
+      4        -74.965878659080    -5.365959e-4    1.8604e-3    4.1142e-3
+      5        -74.965901176857    -2.251778e-5    4.4545e-5    6.8935e-5
+      6        -74.965901189422    -1.256576e-8    2.8061e-5    2.5030e-5
+      7        -74.965901191704    -2.281169e-9    1.7042e-7    2.4082e-7
+      8        -74.965901191704   -7.105427e-14   3.3571e-11   8.2796e-11
+
+ SCF Done:  E(RHF) =   -74.965901191704 A.U. after   8 cycles
+            Electronic Energy =   -83.872242772601 A.U. | -V/T = 2.006003
+
+Molecular Orbital Energies:
+  MO    1 (Occ):   -20.25157944 Eh  ( -551.0736 eV)
+  MO    2 (Occ):    -1.25754162 Eh  (  -34.2195 eV)
+  MO    3 (Occ):    -0.59384637 Eh  (  -16.1594 eV)
+  MO    4 (Occ):    -0.45972878 Eh  (  -12.5099 eV)
+  MO    5 (Occ):    -0.39261647 Eh  (  -10.6836 eV)
+  MO    6 (Vir):     0.58177902 Eh  (   15.8310 eV)
+  MO    7 (Vir):     0.69265494 Eh  (   18.8481 eV)
+
+ Mulliken charges:
+               1
+     1  O     -0.330515
+     2  H      0.165258
+     3  H      0.165258
+ Sum of Mulliken charges =   -0.00000
+
+ Dipole moment (field-independent basis, Debye):
+    X=    -0.0000    Y=    -0.0000    Z=    -1.7092  Tot=     1.7092
+
+ ***** Analytical Nuclear Forces (Hartrees/Bohr) *****
+  Center  Atomic              Forces (Hartrees/Bohr)
+  Number  Number              X              Y              Z
+       1       8       -0.00000000     0.00000000    -0.00002428
+       2       1        0.00000000    -0.00001486     0.00001214
+       3       1        0.00000000     0.00001486     0.00001214
+  Cartesian Gradient Norms: Max=2.428286e-5  RMS=1.213896e-5 Eh/Bohr
+
+ ***** Geometry Optimization Summary *****
+  Step        Energy (Eh)       MaxForce     RMSForce      MaxDisp      RMSDisp  Conv
+     1      -74.9647911064    3.5175e-2    1.4657e-2    5.9619e-2    3.0104e-2   NO
+ Maximum Force              0.035175     0.000450     NO
+ RMS     Force              0.014657     0.000300     NO
+     2      -74.9658584349    2.8986e-3    1.6525e-3    3.8495e-2    1.6292e-2   NO
+ Maximum Force              0.002899     0.000450     NO
+ RMS     Force              0.001653     0.000300     NO
+     3      -74.9659009703    3.4000e-4    2.0605e-4    9.8541e-3    5.6576e-3   NO
+ Maximum Force              0.000340     0.000450     NO
+ RMS     Force              0.000206     0.000300     NO
+     4      -74.9659011917    2.4283e-5    1.2139e-5    6.1113e-4    2.8894e-4   YES
+ Maximum Force              0.000024     0.000450     YES
+ RMS     Force              0.000012     0.000300     YES
+  Stationary point found.
+
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000   -0.000000    0.160544
+      2          1           0       -0.000000    0.758091   -0.475272
+      3          1           0        0.000000   -0.758091   -0.475272
+ ---------------------------------------------------------------------
+
+ Harmonic frequencies (cm**-1), IR intensities (KM/Mole), Raman scattering activities (A**4/AMU):
+                                1           2           3
+ Frequencies --     2169.8299   4139.4608   4390.4881
+ Red. masses --        1.0787      1.0493      1.0775
+ Frc consts  --        2.9922     10.5932     12.2380
+ IR Inten    --        7.2353     44.2799     29.9686
+  Atom  AN      X      Y      Z      X      Y      Z      X      Y      Z
+     1   8   0.00   0.00  -0.07   0.00  -0.00   0.05   0.00  -0.07  -0.00
+     2   1  -0.00   0.45   0.54  -0.00   0.57  -0.42  -0.00   0.54  -0.45
+     3   1   0.00  -0.45   0.54   0.00  -0.57  -0.42  -0.00   0.54   0.45
+
+ -------------------
+
+  Temperature = 298.15 K | Pressure = 1.0000 atm | Symmetry = 1 | Imaginary = 0
+  Zero-point correction=                                 0.024376 (Hartree/Particle)
+  Thermal correction to Energy=                          0.027209
+  Thermal correction to Enthalpy=                        0.028153
+  Thermal correction to Gibbs Free Energy=               0.005983
+  Total Entropy=                                          46.6603 cal/mol-K
+  Sum of electronic and zero-point Energies=           -74.94152530
+  Sum of electronic and thermal Energies=              -74.93869247
+  Sum of electronic and thermal Enthalpies=            -74.93774828
+  Sum of electronic and thermal Free Energies=         -74.95991809
+
+Normal termination of OpenQC.
+
+Execution Totals: Opt steps = 4 | Cumulative SCF cycles = 194 | Elapsed = 1.236 s
+
+==============================================================================
+                OPENQC EXECUTION TELEMETRY & BENCHMARK REPORT                 
+==============================================================================
+ Job ID / Name       : #1 | Water RHF/STO-3G Opt+Freq Example
+ Engine / Backend    : OpenQC (CpuReference) | Status: Completed
+ Start Date & Time   : 2026-12-14 08:19:20 UTC
+ End Date & Time     : 2026-12-14 08:19:23 UTC
+ Wall-Clock Duration : 00:00:01.236 (1.236 s)
+------------------------------------------------------------------------------
+ CPU Model           : AMD Ryzen 5 5600H with Radeon Graphics
+ CPU Cores / Threads : 6 physical cores / 12 logical threads (job requested: 2)
+ CPU Frequency       : Peak 3252 MHz | Avg 3252 MHz | Max Base 3301 MHz
+ Memory Consumed     : Peak Working Set 49.8 MB | Peak System RAM Used 15107.1 MB (14.75 GB) / Host RAM 31596.1 MB (30.86 GB)
+ CPU Power & Energy  : Peak 10.75 W (est. 45W TDP) | Avg 10.75 W (est.) | Energy 0.54 J (0.00015 Wh, est.)
+------------------------------------------------------------------------------
+ GPU Adapter         : NVIDIA GeForce RTX 3050 Laptop GPU
+ GPU Cores / VRAM    : 16 cores/SMs | Device Peak VRAM 3510.0 MB (3.43 GB) / Total 4096.0 MB (4.00 GB)
+ GPU Frequency       : Peak 682 MHz | Max Clock 2100 MHz
+ GPU Power & Energy  : Device Peak 9.19 W | Device Avg 9.19 W | Power Limit 85.00 W | Energy 0.46 J (0.00013 Wh)
+------------------------------------------------------------------------------
+ Measured Energy Sum : 1.00 J (0.00028 Wh) (sampled 1 intervals @ 1236 ms, GPU measured + CPU est.)
+==============================================================================

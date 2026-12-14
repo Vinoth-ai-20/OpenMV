@@ -1,0 +1,13 @@
+[package]
+name = "openqb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Desktop application binary for OpenQB open-source molecular workbench"
+
+[dependencies]
+app-shell = { path = "../app-shell" }
+eframe = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -1,0 +1,15 @@
+%mem=1GB
+%nprocshared=2
+#P RHF/6-31G(d) Geom=Connectivity
+
+Water RHF/6-31G(d) Example
+
+0 1
+O(Fragment=1)     0.00000000     0.00000000     0.11730000
+H(Fragment=1)     0.00000000     0.75720000    -0.46920000
+H(Fragment=1)     0.00000000    -0.75720000    -0.46920000
+
+ 1 2 1.0 3 1.0
+ 2
+ 3
+

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OpenQB
+Comment=Open-Source Molecular Modelling & Visualization Workbench
+Exec=openqb %F
+Terminal=false
+Categories=Science;Chemistry;Education;
+MimeType=chemical/x-xyz;chemical/x-pdb;chemical/x-cif;chemical/x-mdl-molfile;chemical/x-gaussian-input;chemical/x-gaussian-log;chemical/x-gaussian-checkpoint;application/x-openqb-project;
+StartupWMClass=openqb
